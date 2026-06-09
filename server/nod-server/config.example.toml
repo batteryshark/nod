@@ -16,4 +16,4 @@ ca_cert_path = ""
 mode = "report_only"
 team_id = "YOUR_TEAM_ID"
 bundle_ids = ["com.batteryshark.Nod", "com.batteryshark.NodMac"]
-environment = "development"
+environment = "production"
