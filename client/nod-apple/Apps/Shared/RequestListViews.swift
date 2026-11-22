@@ -214,19 +214,8 @@ struct RequestDetailContainer: View {
   var body: some View {
     if let receipt = store.answerReceipt, receipt.serverId == store.selectedServerId,
       requestId == nil || receipt.request.id == (nextRequestId ?? requestId) {
-      ScrollView {
-        VStack(alignment: .leading, spacing: 16) {
-          Text(store.selectedServer?.name ?? "Nod").font(.caption).foregroundStyle(.secondary)
-          Text(receipt.request.title).font(.title2.bold())
-          Text(receipt.request.decisionResolution == .shared ? "Shared decision" : "Your answer")
-          if let decision = receipt.decision { RequestDecisionView(decision: decision, field: receipt.request.answerField) }
-          else { StatusBadge(request: receipt.request) }
-          if receipt.request.decisionResolution == .perUser && receipt.request.status == .pending {
-            Text("Waiting for other recipients")
-          }
-          nextButton
-        }.padding().frame(maxWidth: .infinity, alignment: .leading)
-      }
+      RequestDetail(request: receipt.request, serverId: receipt.serverId)
+        .toolbar { nextButton }
     } else if requestId == nil,
       let attempt = store.answerAttempts.values.first(where: { $0.serverId == store.selectedServerId }) {
       if let context = store.answerContext, context.id == attempt.key {
