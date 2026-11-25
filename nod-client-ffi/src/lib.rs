@@ -4,8 +4,8 @@
 //! The Apple apps run on `nod-client-core` (the same client the TUI + Tauri
 //! desktop use); NodKit's formerly duplicated Swift client was deleted. Swift
 //! keeps only the genuinely-native adapters: Secure Enclave signing, App Attest,
-//! UserNotifications + APNs token, and SwiftUI.
-//! See `.project/decisions.md` ("Apple apps move onto nod-client-core").
+//! UserNotifications + APNs token, and SwiftUI. One Rust client means the
+//! Apple apps cannot drift from the TUI and desktop clients.
 //!
 //! Two surfaces, split by file:
 //!   - this file — the stateless decision-signing contract from `nod-proto`

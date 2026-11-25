@@ -91,4 +91,5 @@ client/nod-client-core/PROJECT.md
 ARCHITECTURE_NOTES.md
 /.project
 /tasks
+/.ordna
 .claude/launch.json

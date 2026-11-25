@@ -12,8 +12,8 @@ license.workspace = true
 # One crate → one xcframework → one Swift module (NodClientFFI), so the Apple app
 # build never hits the two-xcframework `module.modulemap` collision. Incrementally
 # moves NodKit's logic into shared Rust so the Apple apps stop re-implementing
-# what nod-client-core already owns. See .project/decisions.md
-# ("Apple apps move onto nod-client-core — keep SwiftUI").
+# what nod-client-core already owns; the UI stays SwiftUI. Never add a second
+# UniFFI crate: extend this one.
 #
 # `staticlib` links into the Apple .xcframework; `cdylib` is what
 # `uniffi-bindgen --library` introspects on the host; `lib` keeps it Rust-callable.

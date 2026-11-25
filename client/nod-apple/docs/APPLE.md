@@ -36,7 +36,10 @@ open client/nod-apple/Nod.xcodeproj
 The iOS target is configured with:
 
 - Bundle ID: `com.batteryshark.Boop`
-- Automatic signing
+- Automatic signing, with `DEVELOPMENT_TEAM` left empty in the project. Pick
+  your team under Signing & Capabilities in Xcode, or pass
+  `DEVELOPMENT_TEAM=YOUR_TEAM_ID` to `xcodebuild`. The TestFlight script reads
+  it from `NOD_APPLE_TEAM_ID`.
 - `aps-environment = development` for Debug and `production` for Release/TestFlight
 - `UIBackgroundModes = remote-notification`
 
@@ -135,6 +138,7 @@ Required local environment:
 export APP_STORE_CONNECT_API_KEY_ID="..."
 export APP_STORE_CONNECT_API_ISSUER_ID="..."
 export APP_STORE_CONNECT_API_KEY_PATH="/path/to/AuthKey_....p8"
+export NOD_APPLE_TEAM_ID="YOUR_TEAM_ID"
 ```
 
 Then upload:
@@ -163,7 +167,6 @@ The script also accepts these optional overrides:
 ```bash
 export NOD_MARKETING_VERSION="1.0"
 export NOD_BUILD_NUMBER="202605271715"
-export NOD_APPLE_TEAM_ID="YOUR_TEAM_ID"
 export NOD_IOS_BUNDLE_ID="com.batteryshark.Boop"
 ```
 

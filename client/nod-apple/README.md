@@ -67,8 +67,10 @@ pin a visible build number:
 NOD_MAC_BUILD_NUMBER=202606101430 ./scripts/build-macos-app
 ```
 
-Use this script instead of `swift build --product NodMac` when you need the
-runnable `.app`. The SwiftPM command only builds `.build/.../NodMac`.
+Use this script instead of `swift build --product NodMac` or
+`xcodebuild -scheme NodMac` when you need the runnable `.app`. The SwiftPM
+command only builds `.build/.../NodMac`, and the `NodMac` scheme name collides
+with the Swift package product, so it can build the wrong artifact.
 
 Quickest compile sanity check (no app bundle):
 
@@ -90,6 +92,7 @@ xcodebuild -project Nod.xcodeproj -scheme NodIOS \
 export APP_STORE_CONNECT_API_KEY_ID="..."
 export APP_STORE_CONNECT_API_ISSUER_ID="..."
 export APP_STORE_CONNECT_API_KEY_PATH="/path/to/AuthKey_....p8"
+export NOD_APPLE_TEAM_ID="YOUR_TEAM_ID"
 scripts/testflight-ios
 ```
 

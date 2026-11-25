@@ -150,7 +150,7 @@ async fn issuer_token_can_be_scoped_to_one_channel() {
             Some(json!({
                 "id": "deploy-notifier",
                 "name": "Deploy Notifier",
-                "emoji": "🎮"
+                "emoji": "🚀"
             })),
         )
         .await;

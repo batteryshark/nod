@@ -11,6 +11,7 @@ Required environment:
   APP_STORE_CONNECT_API_KEY_ID       App Store Connect API key ID, inferred from AuthKey_<key-id>.p8 if omitted
   APP_STORE_CONNECT_API_ISSUER_ID    App Store Connect API issuer ID
   APP_STORE_CONNECT_API_KEY_PATH     Path to AuthKey_<key-id>.p8
+  NOD_APPLE_TEAM_ID                  Your Apple Developer team ID
 
 Aliases are also accepted:
   ASC_API_KEY_ID
@@ -19,7 +20,6 @@ Aliases are also accepted:
 
 Optional environment:
   APP_STORE_CONNECT_API_PRIVATE_KEY  Raw .p8 contents, used if no key path is set
-  NOD_APPLE_TEAM_ID                 Defaults to YOUR_TEAM_ID
   NOD_IOS_BUNDLE_ID                 Defaults to com.batteryshark.Boop
   NOD_MARKETING_VERSION             Defaults to 1.1.1
   NOD_BUILD_NUMBER                  Defaults to UTC yyyymmddHHMM
@@ -92,7 +92,7 @@ CONFIGURATION="Release"
 
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 
-TEAM_ID="${NOD_APPLE_TEAM_ID:-YOUR_TEAM_ID}"
+TEAM_ID="${NOD_APPLE_TEAM_ID:-}"
 BUNDLE_ID="${NOD_IOS_BUNDLE_ID:-com.batteryshark.Boop}"
 MARKETING_VERSION="${NOD_MARKETING_VERSION:-1.1.1}"
 BUILD_NUMBER="${NOD_BUILD_NUMBER:-$(date -u +%Y%m%d%H%M)}"
@@ -116,6 +116,11 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+
+if [[ -z "$TEAM_ID" ]]; then
+  echo "Missing Apple Developer team ID. Set NOD_APPLE_TEAM_ID." >&2
+  exit 2
+fi
 
 if [[ -z "$API_KEY_PATH" ]]; then
   if [[ -z "${APP_STORE_CONNECT_API_PRIVATE_KEY:-}" ]]; then

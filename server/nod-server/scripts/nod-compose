@@ -137,9 +137,11 @@ ensure_app_attest_defaults() {
   ensure_env_default "$NOD_SECRETS_ENV" \
     "NOD_APPLE_APP_ATTEST_MODE" \
     "report_only"
-  ensure_env_default "$NOD_SECRETS_ENV" \
-    "NOD_APPLE_APP_ATTEST_TEAM_ID" \
-    "YOUR_TEAM_ID"
+  if [[ -n "${NOD_APPLE_APP_ATTEST_TEAM_ID:-}" ]]; then
+    ensure_env_default "$NOD_SECRETS_ENV" \
+      "NOD_APPLE_APP_ATTEST_TEAM_ID" \
+      "$NOD_APPLE_APP_ATTEST_TEAM_ID"
+  fi
 
   bundle_ids="$(env_file_value "$NOD_SECRETS_ENV" NOD_APPLE_APP_ATTEST_BUNDLE_IDS)"
   case "$bundle_ids" in

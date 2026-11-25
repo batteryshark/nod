@@ -35,6 +35,7 @@ ca_cert_path = ""
 
 [device_attestation.apple_app_attest]
 mode = "report_only"
+# Your 10-character Apple Developer team ID. Leave team_id out to skip App Attest.
 team_id = "YOUR_TEAM_ID"
 bundle_ids = ["com.batteryshark.Boop"]
 environment = "production"
