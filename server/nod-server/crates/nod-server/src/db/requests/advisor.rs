@@ -31,7 +31,7 @@ pub(super) async fn assess(
     issuer: Option<&str>,
     notes: &[AdvisorNote],
 ) -> Result<RiskAdvice, ApiError> {
-    use RiskLevel::{High, Low, Medium};
+    use RiskLevel::{High, Medium};
 
     let fields = &request.fields;
     let target = field(fields, "Target").unwrap_or("").to_ascii_lowercase();
@@ -39,6 +39,9 @@ pub(super) async fn assess(
         .unwrap_or("")
         .to_ascii_lowercase();
     let scopes: Vec<_> = caps.split(',').map(str::trim).collect();
+
+    // First matching scope decides the card. Only single guest capabilities
+    // and complementary project duties need to consult this caller's history.
     if target == "host" {
         let execute = scopes.contains(&"execute");
         if scopes.contains(&"files") {
@@ -56,7 +59,42 @@ pub(super) async fn assess(
             ));
         }
     }
+    if let Some(review) = shell_advice(request, &scopes) {
+        return Ok(review);
+    }
+    if target == "guest" {
+        match scopes.as_slice() {
+            ["view", "control"] | ["control", "view"] => {
+                return Ok(advice(
+                    Medium,
+                    "Approval would allow both viewing and operating the guest desktop.",
+                ));
+            }
+            [cap @ ("view" | "control")] => {
+                return single_guest_advice(db, issuer, fields, cap, notes).await;
+            }
+            _ => {}
+        }
+    }
+    if scopes.contains(&"manage organization roles") {
+        return Ok(advice(High, "Approval would let this caller manage roles across the organization, even during a short grant."));
+    }
+    if target == "all tenant archives" && scopes.contains(&"export contents") {
+        return Ok(advice(High, "Approval would disclose the contents of every tenant archive. Ending the grant would not recall exported copies."));
+    }
+    if let Some(both) = paired_project_duties(db, issuer, fields, &scopes).await? {
+        let mut review = advice(High, &format!("Approving both requests would let this caller {both} on the same project target."));
+        review.history = Some("This caller recently requested the other capability for the same target. The earlier request need not have been approved.".into());
+        return Ok(review);
+    }
+    Ok(advice(
+        Medium,
+        "Nod does not recognize a specific access scope here; check what approval would allow.",
+    ))
+}
 
+fn shell_advice(request: &CreateDecisionRequest, scopes: &[&str]) -> Option<RiskAdvice> {
+    use RiskLevel::{High, Medium};
     // Look at each description separately: do not manufacture a phrase across
     // fields, or mistake a response deadline for a limit on the access itself.
     let descriptions = [&request.title, &request.summary, &request.body_markdown];
@@ -78,109 +116,109 @@ pub(super) async fn assess(
         .any(|phrase| text.contains(phrase));
     }
     if broad {
-        return Ok(advice(
+        return Some(advice(
             High,
             "The request describes broad command access that could change files or settings.",
         ));
     }
     if ssh {
-        if matches!(scopes.as_slice(), ["forced command"] | ["read-only"]) {
-            return Ok(advice(Medium, "The card describes restricted SSH; verify that the remote account enforces the limit."));
+        if matches!(scopes, ["forced command"] | ["read-only"]) {
+            return Some(advice(Medium, "The card describes restricted SSH; verify that the remote account enforces the limit."));
         }
-        return Ok(advice(High, "SSH is described without a clear command restriction; approval could allow an interactive shell."));
+        return Some(advice(High, "SSH is described without a clear command restriction; approval could allow an interactive shell."));
     }
+    None
+}
 
-    if target == "guest" {
-        if matches!(scopes.as_slice(), ["view", "control"] | ["control", "view"]) {
-            return Ok(advice(
-                Medium,
-                "Approval would allow both viewing and operating the guest desktop.",
-            ));
-        }
-        if matches!(scopes.as_slice(), ["view"] | ["control"]) {
-            let other = if scopes == ["view"] {
-                "control"
-            } else {
-                "view"
-            };
-            let mut review = if scopes == ["view"] {
-                advice(Low, "The requested scope is guest viewing only; screen contents may still be sensitive.")
-            } else {
-                advice(Medium, "Approval would allow operations on the guest, including changes to its running state.")
-            };
-            let machine = field(fields, "Machine");
-            if machine.is_some()
-                && recent_fields(db, issuer).await?.iter().any(|prior| {
-                    field(prior, "Machine") == machine
-                        && field(prior, "Project") == field(fields, "Project")
-                        && field(prior, "Account") == field(fields, "Account")
-                        && field(prior, "Target").is_some_and(|v| v.eq_ignore_ascii_case("guest"))
-                        && field(prior, "Capabilities")
-                            .is_some_and(|v| v.eq_ignore_ascii_case(other))
-                })
-            {
-                review.level = Medium;
-                review.history = Some("If both this and a recent request from this caller were approved, the guest could be viewed and operated.".into());
-            } else if let Some((signal, scope)) =
-                guest_note_signal(db, issuer, field(fields, "Project"), scopes[0], notes).await?
-            {
-                let (level, signal, effect) = match (signal, &review.level) {
-                    (Signal::Routine, Medium) => (Low, "Routine", "lowered from medium to low"),
-                    (Signal::Routine, Low) => (Low, "Routine", "already low, no change"),
-                    (Signal::Caution, Low) => (Medium, "Caution", "raised from low to medium"),
-                    (Signal::Caution, Medium) => (High, "Caution", "raised from medium to high"),
-                    (_, High) => return Ok(review),
-                };
-                review.level = level;
-                review.context = Some(format!("{signal} for this {scope}; {effect}."));
-            }
+async fn single_guest_advice(
+    db: &mut SqliteConnection,
+    issuer: Option<&str>,
+    fields: &[CardField],
+    capability: &str,
+    notes: &[AdvisorNote],
+) -> Result<RiskAdvice, ApiError> {
+    use RiskLevel::{High, Low, Medium};
+
+    let (mut review, other) = if capability == "view" {
+        (
+            advice(Low, "The requested scope is guest viewing only; screen contents may still be sensitive."),
+            "control",
+        )
+    } else {
+        (
+            advice(Medium, "Approval would allow operations on the guest, including changes to its running state."),
+            "view",
+        )
+    };
+
+    let project = field(fields, "Project");
+    if let Some(machine) = field(fields, "Machine") {
+        let account = field(fields, "Account");
+        let paired = recent_fields(db, issuer).await?.iter().any(|prior| {
+            field(prior, "Machine") == Some(machine)
+                && field(prior, "Project") == project
+                && field(prior, "Account") == account
+                && field(prior, "Target").is_some_and(|v| v.eq_ignore_ascii_case("guest"))
+                && field(prior, "Capabilities").is_some_and(|v| v.eq_ignore_ascii_case(other))
+        });
+        if paired {
+            review.level = Medium;
+            review.history = Some("If both this and a recent request from this caller were approved, the guest could be viewed and operated.".into());
             return Ok(review);
         }
     }
-    if scopes.contains(&"manage organization roles") {
-        return Ok(advice(High, "Approval would let this caller manage roles across the organization, even during a short grant."));
+    if let Some((signal, scope)) = guest_note_signal(db, issuer, project, capability, notes).await? {
+        let (level, signal, effect) = match (signal, &review.level) {
+            (Signal::Routine, Medium) => (Low, "Routine", "lowered from medium to low"),
+            (Signal::Routine, Low) => (Low, "Routine", "already low, no change"),
+            (Signal::Caution, Low) => (Medium, "Caution", "raised from low to medium"),
+            (Signal::Caution, Medium) => (High, "Caution", "raised from medium to high"),
+            (_, High) => return Ok(review),
+        };
+        review.level = level;
+        review.context = Some(format!("{signal} for this {scope}; {effect}."));
     }
-    if target == "all tenant archives" && scopes.contains(&"export contents") {
-        return Ok(advice(High, "Approval would disclose the contents of every tenant archive. Ending the grant would not recall exported copies."));
-    }
+    Ok(review)
+}
 
-    if let (Some(project), Some(resource)) = (field(fields, "Project"), field(fields, "Target")) {
-        // Match positive capability verbs, not the title, summary or a button named Approve.
-        // An object named after the verb must also match ("edit final copy" != "publish drafts").
-        let duties: Vec<_> = scopes
-            .iter()
-            .filter_map(|cap| complementary_duty(cap))
-            .collect();
-        if !duties.is_empty() {
-            let both = recent_fields(db, issuer).await?.iter().find_map(|prior| {
-                if field(prior, "Project") != Some(project)
-                    || field(prior, "Target") != Some(resource)
-                    || field(prior, "Machine") != field(fields, "Machine")
-                {
-                    return None;
-                }
-                let prior_caps = field(prior, "Capabilities")?;
-                duties.iter().find_map(|&(other, object, both)| {
-                    prior_caps
-                        .split(',')
-                        .any(|cap| {
-                            let (v, obj) = duty(cap.trim());
-                            v.eq_ignore_ascii_case(other) && obj.eq_ignore_ascii_case(object)
-                        })
-                        .then_some(both)
-                })
-            });
-            if let Some(both) = both {
-                let mut review = advice(High, &format!("Approving both requests would let this caller {both} on the same project target."));
-                review.history = Some("This caller recently requested the other capability for the same target. The earlier request need not have been approved.".into());
-                return Ok(review);
+async fn paired_project_duties(
+    db: &mut SqliteConnection,
+    issuer: Option<&str>,
+    fields: &[CardField],
+    scopes: &[&str],
+) -> Result<Option<&'static str>, ApiError> {
+    let (Some(project), Some(target)) = (field(fields, "Project"), field(fields, "Target")) else {
+        return Ok(None);
+    };
+    let duties: Vec<_> = scopes
+        .iter()
+        .filter_map(|cap| complementary_duty(cap))
+        .collect();
+    if duties.is_empty() {
+        return Ok(None);
+    }
+    let machine = field(fields, "Machine");
+    for prior in recent_fields(db, issuer).await? {
+        if field(&prior, "Project") != Some(project)
+            || field(&prior, "Target") != Some(target)
+            || field(&prior, "Machine") != machine
+        {
+            continue;
+        }
+        let Some(prior_caps) = field(&prior, "Capabilities") else {
+            continue;
+        };
+        // The object must match too: editing final copy doesn't confer power to publish drafts.
+        for &(other, object, both) in &duties {
+            if prior_caps.split(',').any(|cap| {
+                let (verb, obj) = duty(cap.trim());
+                verb.eq_ignore_ascii_case(other) && obj.eq_ignore_ascii_case(object)
+            }) {
+                return Ok(Some(both));
             }
         }
     }
-    Ok(advice(
-        Medium,
-        "Nod does not recognize a specific access scope here; check what approval would allow.",
-    ))
+    Ok(None)
 }
 
 async fn guest_note_signal(
