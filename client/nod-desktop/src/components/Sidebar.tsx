@@ -23,12 +23,13 @@ export function Sidebar({
   onSelectServer,
   state,
 }: SidebarProps): JSX.Element {
+  const totalPending = totalPendingCount(state);
   return (
     <aside className="sidebar">
       <div className="brand">
         <Bell size={20} />
         <span>Nod</span>
-        <strong>{totalPendingCount(state)}</strong>
+        <strong>{totalPending}</strong>
       </div>
       <ServerList
         servers={state.servers}
@@ -40,7 +41,7 @@ export function Sidebar({
         className={!state.selected_channel_id ? "active allInbox" : "allInbox"}
         onClick={() => void onSelectAll()}
       >
-        All channels <strong>{totalPendingCount(state)}</strong>
+        All channels <strong>{totalPending}</strong>
       </button>
       <ChannelList
         channels={state.channels}
