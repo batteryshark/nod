@@ -1,94 +1,48 @@
 use anyhow::Result;
 
-use super::{RuntimeCommand, RuntimeCommandOutcome, RuntimePort};
+use super::{RuntimeCommand, RuntimeCommandOutcome as Outcome, RuntimePort};
 
 pub(crate) async fn execute_runtime_command(
     runtime: &mut impl RuntimePort,
     command: RuntimeCommand,
-) -> Result<RuntimeCommandOutcome> {
-    match command {
-        RuntimeCommand::Enroll(params) => {
-            let mut state = runtime.enroll(params).await?;
+) -> Result<Outcome> {
+    use RuntimeCommand::*;
+
+    let state = |snapshot| Outcome::State(Box::new(snapshot));
+    Ok(match command {
+        Enroll(params) => {
+            let mut snapshot = runtime.enroll(params).await?;
             // Enrollment returns a state snapshot; starting sync here matches
             // the startup path that already-registered devices use.
             if let Err(error) = runtime.connect_sync().await {
-                state.last_error = Some(format!(
+                snapshot.last_error = Some(format!(
                     "Enrollment completed. Sync could not start: {error}"
                 ));
             }
-            Ok(RuntimeCommandOutcome::State(Box::new(state)))
+            state(snapshot)
         }
-        RuntimeCommand::Refresh => runtime
-            .refresh()
-            .await
-            .map(Box::new)
-            .map(RuntimeCommandOutcome::State),
-        RuntimeCommand::ConnectSync => {
+        Refresh => state(runtime.refresh().await?),
+        ConnectSync => {
             runtime.connect_sync().await?;
-            Ok(RuntimeCommandOutcome::None)
+            Outcome::None
         }
-        RuntimeCommand::SelectServer(params) => runtime
-            .select_server(params)
-            .await
-            .map(Box::new)
-            .map(RuntimeCommandOutcome::State),
-        RuntimeCommand::ForgetServer(params) => runtime
-            .forget_server(params)
-            .await
-            .map(Box::new)
-            .map(RuntimeCommandOutcome::State),
-        RuntimeCommand::SelectChannel(params) => runtime
-            .select_channel(params)
-            .await
-            .map(Box::new)
-            .map(RuntimeCommandOutcome::State),
-        RuntimeCommand::QueryHistory(query) => {
+        SelectServer(params) => state(runtime.select_server(params).await?),
+        ForgetServer(params) => state(runtime.forget_server(params).await?),
+        SelectChannel(params) => state(runtime.select_channel(params).await?),
+        SelectAllChannels => state(runtime.select_all_channels().await?),
+        QueryHistory(query) => {
             let page = runtime.query_history(query.clone()).await?;
-            Ok(RuntimeCommandOutcome::History { query, page })
+            Outcome::History { query, page }
         }
-        RuntimeCommand::SelectAllChannels => runtime
-            .select_all_channels()
-            .await
-            .map(Box::new)
-            .map(RuntimeCommandOutcome::State),
-        RuntimeCommand::SelectRequest(params) => runtime
-            .select_request(params)
-            .await
-            .map(Box::new)
-            .map(RuntimeCommandOutcome::State),
-        RuntimeCommand::SubmitOption(params) => runtime
-            .submit_option(params)
-            .await
-            .map(Box::new)
-            .map(RuntimeCommandOutcome::Request),
-        RuntimeCommand::ClearChannel(params) => runtime
-            .clear_channel(params)
-            .await
-            .map(Box::new)
-            .map(RuntimeCommandOutcome::State),
-        RuntimeCommand::SetSubscription(params) => runtime
-            .set_subscription(params)
-            .await
-            .map(Box::new)
-            .map(RuntimeCommandOutcome::State),
-        RuntimeCommand::SetNotificationPreference(params) => runtime
-            .set_notification_preference(params)
-            .await
-            .map(Box::new)
-            .map(RuntimeCommandOutcome::State),
-        RuntimeCommand::ListDevices => runtime
-            .list_devices()
-            .await
-            .map(RuntimeCommandOutcome::Devices),
-        RuntimeCommand::RenameDevice(params) => runtime
-            .rename_device(params)
-            .await
-            .map(Box::new)
-            .map(RuntimeCommandOutcome::Device),
-        RuntimeCommand::RevokeDevice(params) => runtime
-            .revoke_device(params)
-            .await
-            .map(Box::new)
-            .map(RuntimeCommandOutcome::State),
-    }
+        SelectRequest(params) => state(runtime.select_request(params).await?),
+        SubmitOption(params) => Outcome::Request(Box::new(runtime.submit_option(params).await?)),
+        ClearChannel(params) => state(runtime.clear_channel(params).await?),
+        SetSubscription(params) => state(runtime.set_subscription(params).await?),
+        SetNotificationPreference(params) => {
+            state(runtime.set_notification_preference(params).await?)
+        }
+        ListDevices => Outcome::Devices(runtime.list_devices().await?),
+        RenameDevice(params) => Outcome::Device(Box::new(runtime.rename_device(params).await?)),
+        RevokeDevice(params) => state(runtime.revoke_device(params).await?),
+    })
 }
