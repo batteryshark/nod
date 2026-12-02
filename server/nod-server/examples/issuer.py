@@ -30,7 +30,7 @@ def requests_url(base_url):
     return f"{base_url}/api/v1/requests"
 
 
-def main():
+def parse_args():
     parser = argparse.ArgumentParser(description="Send one request to Nod.")
     parser.add_argument("title", help="request title")
     parser.add_argument("body", nargs="?", help="request body; stdin is used when omitted")
@@ -49,16 +49,16 @@ def main():
         parser.error("missing --url or NOD_URL/NOD_BASE_URL")
     if not args.token:
         parser.error("missing --token or NOD_ISSUER_TOKEN/NOD_TOKEN")
+    return args
 
-    body = args.body
-    if body is None and not sys.stdin.isatty():
-        body = sys.stdin.read().strip()
 
+def build_payload(args, body):
     payload = {"channel_id": args.channel, "title": args.title}
     if args.summary:
         payload["summary"] = args.summary
     if body:
         payload["body_markdown"] = body
+
     notification = {}
     if args.redact_apns:
         notification["redact"] = True
@@ -68,6 +68,7 @@ def main():
         notification["body"] = args.apns_body
     if notification:
         payload["notification"] = notification
+
     if args.dedupe_key:
         payload["dedupe_key"] = args.dedupe_key
     if not args.informational:
@@ -75,7 +76,16 @@ def main():
             {"id": "approve", "label": "Approve", "kind": "approve"},
             {"id": "reject", "label": "Reject", "kind": "reject"},
         ]
+    return payload
 
+
+def main():
+    args = parse_args()
+    body = args.body
+    if body is None and not sys.stdin.isatty():
+        body = sys.stdin.read().strip()
+
+    payload = build_payload(args, body)
     request = urllib.request.Request(
         requests_url(args.url),
         data=json.dumps(payload).encode("utf-8"),
@@ -99,7 +109,12 @@ def main():
         print(f"Could not reach Nod: {exc.reason}", file=sys.stderr)
         return 1
 
-    print(data.get("request_id", json.dumps(data)))
+    missing = object()
+    request_id = data.get("request_id", missing)
+    if request_id is missing:
+        print(json.dumps(data))
+    else:
+        print(request_id)
     return 0
 
 
