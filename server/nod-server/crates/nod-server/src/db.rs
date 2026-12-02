@@ -11,6 +11,7 @@ mod issuer_tokens;
 pub(crate) mod lifecycle;
 pub(crate) mod push_deliveries;
 mod requests;
+pub(crate) mod request_writer;
 mod rows;
 mod subscriptions;
 mod users;

@@ -323,14 +323,16 @@ mod tests {
             sqlx::query("INSERT INTO devices(id,user_id,name,platform,native_app_id,token_hash,push_provider,push_token,last_seen_at,created_at) VALUES(?,'owner','Phone','ios','test.bundle',?,'test','old-token',?,?)")
                 .bind(format!("device-{index}")).bind(format!("hash-{index}")).bind(db::now_string()).bind(db::now_string()).execute(&state.pool).await.unwrap();
         }
-        db::create_request(
-            &state.pool,
+        let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let created = db::create_request(
+            &mut tx,
             serde_json::from_value(json!({"title":"Notify"})).unwrap(),
             db::CreateRequestMetadata::default(),
         )
         .await
-        .unwrap()
-        .request_id
+        .unwrap();
+        tx.commit().await.unwrap();
+        created.request_id
     }
 
     #[tokio::test]

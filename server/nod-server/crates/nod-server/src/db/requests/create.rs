@@ -1,5 +1,5 @@
 use sha2::{Digest, Sha256};
-use sqlx::{Row, SqliteConnection, SqlitePool};
+use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
 
 use super::read::get_request_on;
 use crate::{
@@ -23,10 +23,11 @@ pub struct CreateRequestMetadata<'a> {
 }
 
 pub async fn create_request(
-    pool: &SqlitePool,
+    tx: &mut Transaction<'_, Sqlite>,
     req: CreateDecisionRequest,
     metadata: CreateRequestMetadata<'_>,
 ) -> Result<CreatedDecisionRequest, ApiError> {
+    let transaction = tx.as_mut();
     validate_request(&req)?;
     validate_options(&req.options)?;
     let idempotency_key = metadata.idempotency_key.map(str::trim);
@@ -50,15 +51,13 @@ pub async fn create_request(
         legacy_fingerprint
     };
     let scope = metadata.created_by_issuer_token_id.unwrap_or("admin");
-    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
     if let Some(key) = idempotency_key {
         if let Some(row) = sqlx::query("SELECT request_id,fingerprint FROM request_idempotency WHERE scope=? AND channel_id=? AND key=?")
             .bind(scope).bind(&req.channel_id).bind(key).fetch_optional(&mut *transaction).await? {
             if row.get::<String,_>("fingerprint") != fingerprint {
                 return Err(ApiError::Conflict("idempotency_key was already used for different request content".to_string()));
             }
-            let request = get_request_on(&mut transaction, &row.get::<String,_>("request_id")).await?;
-            transaction.commit().await?;
+            let request = get_request_on(transaction, &row.get::<String,_>("request_id")).await?;
             return Ok(CreatedDecisionRequest { request_id: request.id.clone(), deduped: true, request });
         }
     }
@@ -71,12 +70,12 @@ pub async fn create_request(
         return Err(ApiError::NotFound);
     }
     let recipients =
-        resolve_request_recipients(&mut transaction, &req.channel_id, req.recipients.as_ref())
+        resolve_request_recipients(transaction, &req.channel_id, req.recipients.as_ref())
             .await?;
     // The dedupe key is part of the issuer contract: retried creates must return the pending request.
     if let Some(key) = req.dedupe_key.as_deref() {
         if let Some(request) =
-            find_pending_request_by_dedupe_key(&mut transaction, &req.channel_id, key).await?
+            find_pending_request_by_dedupe_key(transaction, &req.channel_id, key).await?
         {
             if req.answer_field.is_some() || request.answer_field.is_some() {
                 let summary = if req.summary.trim().is_empty() {
@@ -107,7 +106,7 @@ pub async fn create_request(
                         .clone()
                         .unwrap_or(DecisionResolution::Shared)
                         != request.decision_resolution
-                    || crate::db::lifecycle::origin_on(&mut transaction, &request.id)
+                    || crate::db::lifecycle::origin_on(transaction, &request.id)
                         .await?
                         .as_ref()
                         != metadata.origin
@@ -118,7 +117,7 @@ pub async fn create_request(
                 }
             }
             if let Some(origin) = metadata.origin {
-                if crate::db::lifecycle::origin_on(&mut transaction, &request.id)
+                if crate::db::lifecycle::origin_on(transaction, &request.id)
                     .await?
                     .as_ref()
                     != Some(origin)
@@ -129,7 +128,7 @@ pub async fn create_request(
                 }
             }
             bind_idempotency(
-                &mut transaction,
+                transaction,
                 IdempotencyBinding {
                     scope,
                     channel_id: &req.channel_id,
@@ -139,7 +138,6 @@ pub async fn create_request(
                 },
             )
             .await?;
-            transaction.commit().await?;
             return Ok(CreatedDecisionRequest {
                 request_id: request.id.clone(),
                 deduped: true,
@@ -212,11 +210,11 @@ pub async fn create_request(
         .await?;
 
     for user_id in &recipients {
-        insert_request_recipient(&mut transaction, &id, user_id).await?;
+        insert_request_recipient(transaction, &id, user_id).await?;
     }
 
     for option in options {
-        insert_option(&mut transaction, &id, option).await?;
+        insert_option(transaction, &id, option).await?;
     }
 
     // Keep the push outbox atomic with creation so a process restart between
@@ -225,7 +223,7 @@ pub async fn create_request(
         .bind(&id).bind(&now).bind(&id).execute(&mut *transaction).await?;
 
     bind_idempotency(
-        &mut transaction,
+        transaction,
         IdempotencyBinding {
             scope,
             channel_id: &req.channel_id,
@@ -235,7 +233,7 @@ pub async fn create_request(
         },
     )
     .await?;
-    let request = get_request_on(&mut transaction, &id).await?;
+    let request = get_request_on(transaction, &id).await?;
     if let Some(origin) = metadata.origin {
         sqlx::query(
             "INSERT INTO request_origins(request_id,session,directory,reference) VALUES(?,?,?,?)",
@@ -248,13 +246,12 @@ pub async fn create_request(
         .await?;
     }
     crate::db::lifecycle::append_lifecycle_on(
-        &mut transaction,
+        transaction,
         &request,
         "nod.request.created",
         None,
     )
     .await?;
-    transaction.commit().await?;
     Ok(CreatedDecisionRequest {
         request_id: id,
         deduped: false,
