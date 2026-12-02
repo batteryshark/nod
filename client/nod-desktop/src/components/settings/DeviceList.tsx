@@ -13,18 +13,26 @@ export function DeviceList({
   onRenameDevice,
   onRevokeDevice,
 }: DeviceListProps): JSX.Element {
-  const [renamingDeviceId, setRenamingDeviceId] = useState<string | null>(null);
-  const [revokeId, setRevokeId] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [renameText, setRenameText] = useState("");
+  const [renameDraft, setRenameDraft] = useState<{
+    deviceId: string;
+    name: string;
+  } | null>(null);
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
+  const [revoking, setRevoking] = useState(false);
 
-  async function renameSelectedDevice(): Promise<void> {
-    if (renamingDeviceId === null) {
-      return;
+  async function saveRename(): Promise<void> {
+    if (!renameDraft) return;
+    if (await onRenameDevice(renameDraft.deviceId, renameDraft.name)) {
+      setRenameDraft(null);
     }
-    if (await onRenameDevice(renamingDeviceId, renameText)) {
-      setRenamingDeviceId(null);
-      setRenameText("");
+  }
+
+  async function revokeDevice(deviceId: string): Promise<void> {
+    setRevoking(true);
+    try {
+      if (await onRevokeDevice(deviceId)) setConfirmRevokeId(null);
+    } finally {
+      setRevoking(false);
     }
   }
 
@@ -33,11 +41,13 @@ export function DeviceList({
       <h3>Devices</h3>
       {devices.map((device) => (
         <div className="deviceRow" key={device.id}>
-          {renamingDeviceId === device.id ? (
+          {renameDraft?.deviceId === device.id ? (
             <input
               aria-label="Device name"
-              value={renameText}
-              onChange={(event) => setRenameText(event.currentTarget.value)}
+              value={renameDraft.name}
+              onChange={(event) =>
+                setRenameDraft({ ...renameDraft, name: event.currentTarget.value })
+              }
             />
           ) : (
             <span>{device.name}</span>
@@ -46,12 +56,12 @@ export function DeviceList({
             {device.platform}
             {device.is_current ? " current" : ""}
           </small>
-          {renamingDeviceId === device.id ? (
+          {renameDraft?.deviceId === device.id ? (
             <button
               type="button"
               aria-label="Save device name"
-              onClick={() => void renameSelectedDevice()}
-              disabled={renameText.trim().length === 0}
+              onClick={() => void saveRename()}
+              disabled={renameDraft.name.trim().length === 0}
             >
               <Check size={14} />
             </button>
@@ -59,10 +69,9 @@ export function DeviceList({
             <button
               type="button"
               aria-label={`Rename ${device.name}`}
-              onClick={() => {
-                setRenamingDeviceId(device.id);
-                setRenameText(device.name);
-              }}
+              onClick={() =>
+                setRenameDraft({ deviceId: device.id, name: device.name })
+              }
             >
               <ChevronDown size={14} />
             </button>
@@ -71,11 +80,11 @@ export function DeviceList({
             type="button"
             className="dangerIcon"
             aria-label={`Revoke ${device.name}`}
-            onClick={() => setRevokeId(device.id)}
+            onClick={() => setConfirmRevokeId(device.id)}
           >
             <Trash2 size={14} />
           </button>
-          {revokeId === device.id ? (
+          {confirmRevokeId === device.id ? (
             <div role="group" aria-label="Confirm revocation">
               <p>
                 Revoke {device.name}?{" "}
@@ -87,22 +96,15 @@ export function DeviceList({
               <button
                 type="button"
                 className="danger"
-                disabled={busy}
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    if (await onRevokeDevice(device.id)) setRevokeId(null);
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
+                disabled={revoking}
+                onClick={() => void revokeDevice(device.id)}
               >
                 Revoke device
               </button>
               <button
                 type="button"
-                disabled={busy}
-                onClick={() => setRevokeId(null)}
+                disabled={revoking}
+                onClick={() => setConfirmRevokeId(null)}
               >
                 Cancel
               </button>
