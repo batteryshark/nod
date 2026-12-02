@@ -40,16 +40,12 @@ export function HistorySearch({
         limit: 25,
       });
       if (generation.current !== current) return;
-      setResult((old) =>
-        more
-          ? [
-              ...old,
-              ...page.requests.filter(
-                (request) => !old.some((item) => item.id === request.id),
-              ),
-            ]
-          : page.requests,
-      );
+      setResult((old) => {
+        if (!more) return page.requests;
+        const oldIds = new Set(old.map((request) => request.id));
+        const older = page.requests.filter((request) => !oldIds.has(request.id));
+        return old.concat(older);
+      });
       setCursor(page.next_cursor ?? null);
       setLoaded(true);
     } catch (reason) {
