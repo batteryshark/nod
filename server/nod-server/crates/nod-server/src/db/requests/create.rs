@@ -30,127 +30,45 @@ pub async fn create_request(
 ) -> Result<CreatedDecisionRequest, ApiError> {
     validate_request(&req)?;
     validate_options(&req.options)?;
-    let idempotency_key = metadata.idempotency_key.map(str::trim);
-    if idempotency_key.is_some_and(|key| key.is_empty() || key.len() > 128) {
-        return Err(ApiError::BadRequest(
-            "idempotency_key must contain 1 to 128 bytes".to_string(),
-        ));
-    }
-    let legacy_fingerprint = format!("{:x}", Sha256::digest(serde_json::to_vec(&req)?));
-    let fingerprint = if let Some(origin) = metadata.origin {
-        origin.validate()?;
-        format!(
-            "origin-v1:{:x}",
-            Sha256::digest(serde_json::to_vec(&(
-                "origin-v1",
-                &legacy_fingerprint,
-                origin
-            ))?)
-        )
-    } else {
-        legacy_fingerprint
-    };
-    let scope = metadata.created_by_issuer_token_id.unwrap_or("admin");
+    let retry = IdempotencyBinding::for_request(&req, &metadata)?;
     let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-    if let Some(key) = idempotency_key {
-        if let Some(row) = sqlx::query("SELECT request_id,fingerprint FROM request_idempotency WHERE scope=? AND channel_id=? AND key=?")
-            .bind(scope).bind(&req.channel_id).bind(key).fetch_optional(&mut *transaction).await? {
-            if row.get::<String,_>("fingerprint") != fingerprint {
-                return Err(ApiError::Conflict("idempotency_key was already used for different request content".to_string()));
-            }
-            let request = get_request_on(&mut transaction, &row.get::<String,_>("request_id")).await?;
-            transaction.commit().await?;
-            return Ok(CreatedDecisionRequest { request_id: request.id.clone(), deduped: true, request });
-        }
-    }
-    let channel_exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM channels WHERE id = ?)")
-            .bind(&req.channel_id)
-            .fetch_one(&mut *transaction)
-            .await?;
-    if !channel_exists {
-        return Err(ApiError::NotFound);
-    }
-    let recipients =
-        resolve_request_recipients(&mut transaction, &req.channel_id, req.recipients.as_ref())
-            .await?;
-    // The dedupe key is part of the issuer contract: retried creates must return the pending request.
-    if let Some(key) = req.dedupe_key.as_deref() {
-        if let Some(request) =
-            find_pending_request_by_dedupe_key(&mut transaction, &req.channel_id, key).await?
+    let (request, deduped) = if let Some(exact) =
+        retry.find_exact(&mut transaction, &req.channel_id).await?
+    {
+        (exact, true)
+    } else {
+        let recipients =
+            resolve_request_recipients(&mut transaction, &req.channel_id, req.recipients.as_ref())
+                .await?;
+        if let Some(pending) =
+            reusable_pending_request(&mut transaction, &req, &recipients, metadata.origin).await?
         {
-            if req.answer_field.is_some() || request.answer_field.is_some() {
-                let summary = if req.summary.trim().is_empty() {
-                    req.body_markdown
-                        .lines()
-                        .next()
-                        .unwrap_or("")
-                        .chars()
-                        .take(160)
-                        .collect::<String>()
-                } else {
-                    req.summary.clone()
-                };
-                if req.answer_field != request.answer_field
-                    || req.title.trim() != request.title
-                    || summary.trim() != request.summary
-                    || req.body_markdown.trim() != request.body_markdown
-                    || req.fields != request.fields
-                    || req.links != request.links
-                    || req.image_url != request.image_url
-                    || normalized_notification(req.notification.clone()) != request.notification
-                    || req.expires_at != request.expires_at
-                    || req.callback_url != request.callback_url
-                    || normalize_options(req.options.clone()) != request.options
-                    || recipients != request.recipients
-                    || req
-                        .decision_resolution
-                        .clone()
-                        .unwrap_or(DecisionResolution::Shared)
-                        != request.decision_resolution
-                    || crate::db::lifecycle::origin_on(&mut transaction, &request.id)
-                        .await?
-                        .as_ref()
-                        != metadata.origin
-                {
-                    return Err(ApiError::Conflict(
-                        "pending value request has different content".into(),
-                    ));
-                }
-            }
-            if let Some(origin) = metadata.origin {
-                if crate::db::lifecycle::origin_on(&mut transaction, &request.id)
-                    .await?
-                    .as_ref()
-                    != Some(origin)
-                {
-                    return Err(ApiError::Conflict(
-                        "pending request has a different origin binding".into(),
-                    ));
-                }
-            }
-            bind_idempotency(
-                &mut transaction,
-                IdempotencyBinding {
-                    scope,
-                    channel_id: &req.channel_id,
-                    key: idempotency_key,
-                    fingerprint: &fingerprint,
-                    request_id: &request.id,
-                },
-            )
-            .await?;
-            transaction.commit().await?;
-            return Ok(CreatedDecisionRequest {
-                request_id: request.id.clone(),
-                deduped: true,
-                request,
-            });
+            retry.bind(&mut transaction, &req.channel_id, &pending.id)
+                .await?;
+            (pending, true)
+        } else {
+            let fresh =
+                insert_new_request(&mut transaction, req, &metadata, &recipients, &retry).await?;
+            (fresh, false)
         }
-    }
+    };
+    transaction.commit().await?;
+    Ok(CreatedDecisionRequest {
+        request_id: request.id.clone(),
+        request,
+        deduped,
+    })
+}
 
+async fn insert_new_request(
+    connection: &mut SqliteConnection,
+    req: CreateDecisionRequest,
+    metadata: &CreateRequestMetadata<'_>,
+    recipients: &[String],
+    retry: &IdempotencyBinding<'_>,
+) -> Result<DecisionRequest, ApiError> {
     let advice = super::advisor::assess(
-        &mut transaction,
+        connection,
         &req,
         metadata.created_by_issuer_token_id,
         metadata.advisor_notes,
@@ -166,17 +84,7 @@ pub async fn create_request(
     let decision_resolution = req
         .decision_resolution
         .unwrap_or(DecisionResolution::Shared);
-    let summary = if req.summary.trim().is_empty() {
-        req.body_markdown
-            .lines()
-            .next()
-            .unwrap_or("")
-            .chars()
-            .take(160)
-            .collect()
-    } else {
-        req.summary
-    };
+    let summary = request_summary(req.summary, &req.body_markdown);
     let notification = normalized_notification(req.notification);
     let options = normalize_options(req.options);
 
@@ -212,34 +120,34 @@ pub async fn create_request(
     .bind(req.recipients.is_some())
     .bind(answer_field_json)
     .bind(serde_json::to_string(&advice)?)
-    .execute(&mut *transaction)
+    .execute(&mut *connection)
     .await?;
 
-    for user_id in &recipients {
-        insert_request_recipient(&mut transaction, &id, user_id).await?;
+    for user_id in recipients {
+        insert_request_recipient(connection, &id, user_id).await?;
     }
 
     for option in options {
-        insert_option(&mut transaction, &id, option).await?;
+        insert_option(connection, &id, option).await?;
     }
 
     // Keep the push outbox atomic with creation so a process restart between
     // committing the request and broadcasting it cannot lose push delivery.
-    sqlx::query("INSERT INTO push_deliveries(request_id,device_id,status,attempts,updated_at) SELECT ?,d.id,'queued',0,? FROM devices d JOIN request_recipients r ON r.user_id=d.user_id AND r.request_id=? WHERE d.revoked_at IS NULL AND d.push_token IS NOT NULL AND TRIM(d.push_token)!='' AND d.native_app_id IS NOT NULL AND TRIM(d.native_app_id)!=''")
-        .bind(&id).bind(&now).bind(&id).execute(&mut *transaction).await?;
-
-    bind_idempotency(
-        &mut transaction,
-        IdempotencyBinding {
-            scope,
-            channel_id: &req.channel_id,
-            key: idempotency_key,
-            fingerprint: &fingerprint,
-            request_id: &id,
-        },
+    sqlx::query(
+        "INSERT INTO push_deliveries(request_id,device_id,status,attempts,updated_at)
+         SELECT ?,d.id,'queued',0,? FROM devices d
+         JOIN request_recipients r ON r.user_id=d.user_id AND r.request_id=?
+         WHERE d.revoked_at IS NULL AND d.push_token IS NOT NULL AND TRIM(d.push_token)!=''
+               AND d.native_app_id IS NOT NULL AND TRIM(d.native_app_id)!=''",
     )
+    .bind(&id)
+    .bind(&now)
+    .bind(&id)
+    .execute(&mut *connection)
     .await?;
-    let request = get_request_on(&mut transaction, &id).await?;
+
+    retry.bind(connection, &req.channel_id, &id).await?;
+    let request = get_request_on(connection, &id).await?;
     if let Some(origin) = metadata.origin {
         sqlx::query(
             "INSERT INTO request_origins(request_id,session,directory,reference) VALUES(?,?,?,?)",
@@ -248,22 +156,26 @@ pub async fn create_request(
         .bind(&origin.session)
         .bind(&origin.directory)
         .bind(&origin.reference)
-        .execute(&mut *transaction)
+        .execute(&mut *connection)
         .await?;
     }
-    crate::db::lifecycle::append_lifecycle_on(
-        &mut transaction,
-        &request,
-        "nod.request.created",
-        None,
-    )
-    .await?;
-    transaction.commit().await?;
-    Ok(CreatedDecisionRequest {
-        request_id: id,
-        deduped: false,
-        request,
-    })
+    crate::db::lifecycle::append_lifecycle_on(connection, &request, "nod.request.created", None)
+        .await?;
+    Ok(request)
+}
+
+fn request_summary(summary: String, body_markdown: &str) -> String {
+    if summary.trim().is_empty() {
+        body_markdown
+            .lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(160)
+            .collect()
+    } else {
+        summary
+    }
 }
 
 fn normalized_notification(
@@ -333,6 +245,14 @@ async fn resolve_request_recipients(
     channel_id: &str,
     requested: Option<&Vec<String>>,
 ) -> Result<Vec<String>, ApiError> {
+    let channel_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM channels WHERE id = ?)")
+            .bind(channel_id)
+            .fetch_one(&mut *connection)
+            .await?;
+    if !channel_exists {
+        return Err(ApiError::NotFound);
+    }
     if let Some(requested) = requested {
         if requested.is_empty() {
             return Err(ApiError::BadRequest(
@@ -375,25 +295,61 @@ async fn resolve_request_recipients(
     Ok(rows.into_iter().map(|row| row.get("user_id")).collect())
 }
 
-async fn find_pending_request_by_dedupe_key(
+async fn reusable_pending_request(
     connection: &mut SqliteConnection,
-    channel_id: &str,
-    dedupe_key: &str,
+    req: &CreateDecisionRequest,
+    recipients: &[String],
+    origin: Option<&crate::db::lifecycle::Origin>,
 ) -> Result<Option<DecisionRequest>, ApiError> {
-    let row = sqlx::query(
+    let Some(key) = &req.dedupe_key else {
+        return Ok(None);
+    };
+    let id: Option<String> = sqlx::query_scalar(
         "SELECT id FROM requests WHERE channel_id = ? AND dedupe_key = ? AND status = 'pending'",
     )
-    .bind(channel_id)
-    .bind(dedupe_key)
+    .bind(&req.channel_id)
+    .bind(key)
     .fetch_optional(&mut *connection)
     .await?;
-    if let Some(row) = row {
-        Ok(Some(
-            get_request_on(connection, row.get::<String, _>("id").as_str()).await?,
-        ))
-    } else {
-        Ok(None)
+    let Some(id) = id else { return Ok(None) };
+    let pending = get_request_on(connection, &id).await?;
+    if req.answer_field.is_some() || pending.answer_field.is_some() {
+        if !same_value_card(req, &pending, recipients)
+            || crate::db::lifecycle::origin_on(connection, &id).await?.as_ref() != origin
+        {
+            return Err(ApiError::Conflict(
+                "pending value request has different content".into(),
+            ));
+        }
+    } else if origin.is_some()
+        && crate::db::lifecycle::origin_on(connection, &id).await?.as_ref() != origin
+    {
+        return Err(ApiError::Conflict(
+            "pending request has a different origin binding".into(),
+        ));
     }
+    Ok(Some(pending))
+}
+
+fn same_value_card(
+    req: &CreateDecisionRequest,
+    pending: &DecisionRequest,
+    recipients: &[String],
+) -> bool {
+    req.answer_field == pending.answer_field
+        && req.title.trim() == pending.title
+        && request_summary(req.summary.clone(), &req.body_markdown).trim() == pending.summary
+        && req.body_markdown.trim() == pending.body_markdown
+        && req.fields == pending.fields
+        && req.links == pending.links
+        && req.image_url == pending.image_url
+        && normalized_notification(req.notification.clone()) == pending.notification
+        && req.expires_at == pending.expires_at
+        && req.callback_url == pending.callback_url
+        && normalize_options(req.options.clone()) == pending.options
+        && recipients == pending.recipients
+        && req.decision_resolution.clone().unwrap_or(DecisionResolution::Shared)
+            == pending.decision_resolution
 }
 
 fn validate_options(options: &[RequestOption]) -> Result<(), ApiError> {
@@ -414,19 +370,76 @@ fn validate_options(options: &[RequestOption]) -> Result<(), ApiError> {
 
 struct IdempotencyBinding<'a> {
     scope: &'a str,
-    channel_id: &'a str,
     key: Option<&'a str>,
-    fingerprint: &'a str,
-    request_id: &'a str,
+    fingerprint: String,
 }
 
-async fn bind_idempotency(
-    connection: &mut SqliteConnection,
-    binding: IdempotencyBinding<'_>,
-) -> Result<(), ApiError> {
-    if let Some(key) = binding.key {
-        sqlx::query("INSERT INTO request_idempotency(scope,channel_id,key,fingerprint,request_id) VALUES(?,?,?,?,?)")
-            .bind(binding.scope).bind(binding.channel_id).bind(key).bind(binding.fingerprint).bind(binding.request_id).execute(connection).await?;
+impl<'a> IdempotencyBinding<'a> {
+    fn for_request(
+        req: &CreateDecisionRequest,
+        metadata: &CreateRequestMetadata<'a>,
+    ) -> Result<Self, ApiError> {
+        let key = metadata.idempotency_key.map(str::trim);
+        if key.is_some_and(|key| key.is_empty() || key.len() > 128) {
+            return Err(ApiError::BadRequest(
+                "idempotency_key must contain 1 to 128 bytes".to_string(),
+            ));
+        }
+        let legacy_fingerprint = format!("{:x}", Sha256::digest(serde_json::to_vec(req)?));
+        let fingerprint = if let Some(origin) = metadata.origin {
+            origin.validate()?;
+            format!(
+                "origin-v1:{:x}",
+                Sha256::digest(serde_json::to_vec(&("origin-v1", &legacy_fingerprint, origin))?)
+            )
+        } else {
+            legacy_fingerprint
+        };
+        Ok(Self {
+            scope: metadata.created_by_issuer_token_id.unwrap_or("admin"),
+            key,
+            fingerprint,
+        })
     }
-    Ok(())
+
+    async fn find_exact(
+        &self,
+        connection: &mut SqliteConnection,
+        channel_id: &str,
+    ) -> Result<Option<DecisionRequest>, ApiError> {
+        let Some(key) = self.key else { return Ok(None) };
+        let row = sqlx::query("SELECT request_id,fingerprint FROM request_idempotency WHERE scope=? AND channel_id=? AND key=?")
+            .bind(self.scope)
+            .bind(channel_id)
+            .bind(key)
+            .fetch_optional(&mut *connection)
+            .await?;
+        let Some(row) = row else { return Ok(None) };
+        if row.get::<String, _>("fingerprint") != self.fingerprint {
+            return Err(ApiError::Conflict(
+                "idempotency_key was already used for different request content".to_string(),
+            ));
+        }
+        let id: String = row.get("request_id");
+        Ok(Some(get_request_on(connection, &id).await?))
+    }
+
+    async fn bind(
+        &self,
+        connection: &mut SqliteConnection,
+        channel_id: &str,
+        request_id: &str,
+    ) -> Result<(), ApiError> {
+        if let Some(key) = self.key {
+            sqlx::query("INSERT INTO request_idempotency(scope,channel_id,key,fingerprint,request_id) VALUES(?,?,?,?,?)")
+                .bind(self.scope)
+                .bind(channel_id)
+                .bind(key)
+                .bind(&self.fingerprint)
+                .bind(request_id)
+                .execute(connection)
+                .await?;
+        }
+        Ok(())
+    }
 }
