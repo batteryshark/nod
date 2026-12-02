@@ -4,7 +4,7 @@ import type { DesktopPreferences } from "../dto/desktopPreferences";
 import { X } from "lucide-react";
 import { NOTIFICATION_SOUND_OPTIONS } from "../app/state";
 import { safeWebUrl } from "../domain";
-import type { Channel, ClientState, UserDevice } from "../types";
+import type { Channel, ClientState, ServerProfile, UserDevice } from "../types";
 import { ChannelSubscriptions } from "./settings/ChannelSubscriptions";
 import { DestructiveSettingsControls } from "./settings/DestructiveSettingsControls";
 import { DeviceList } from "./settings/DeviceList";
@@ -32,6 +32,17 @@ interface SettingsDialogProps {
   error: string | null;
 }
 
+function issuerNotesDestination(server: ServerProfile) {
+  const baseUrl = safeWebUrl(server.base_url_string);
+  if (!baseUrl) return;
+
+  const url = new URL(baseUrl);
+  url.pathname = url.pathname.replace(/\/+$/, "") + "/admin";
+  url.search = "";
+  url.hash = "tokens";
+  return { serverName: server.name, href: url.href };
+}
+
 export function SettingsDialog({
   commands,
   devices,
@@ -40,14 +51,8 @@ export function SettingsDialog({
   autostart,
   error,
 }: SettingsDialogProps): JSX.Element {
-  const server = state.servers.find((item) => item.id === state.selected_server_id);
-  const base = server && safeWebUrl(server.base_url_string);
-  const admin = base ? new URL(base) : null;
-  if (admin) {
-    admin.pathname = admin.pathname.replace(/\/+$/, "") + "/admin";
-    admin.search = "";
-    admin.hash = "tokens";
-  }
+  const selectedServer = state.servers.find((server) => server.id === state.selected_server_id);
+  const admin = selectedServer && issuerNotesDestination(selectedServer);
   return (
     <Modal title="Settings" onClose={commands.closeSettings}>
       <header>
@@ -60,10 +65,10 @@ export function SettingsDialog({
           <X size={16} />
         </button>
       </header>
-      {admin && server && (
+      {admin && (
         <section className="settingsSection">
           <h3>Issuer risk notes</h3>
-          <p>Opens {server.name} in your browser. Admin sign-in is required.
+          <p>Opens {admin.serverName} in your browser. Admin sign-in is required.
             Select an issuer in Tokens to edit its private note.</p>
           <button type="button" onClick={() => void commands.openUrl(admin.href)}>
             Open server admin
@@ -103,7 +108,7 @@ export function SettingsDialog({
         onRevokeDevice={commands.revokeUserDevice}
       />
       <DestructiveSettingsControls
-        serverName={server?.name ?? "this server"}
+        serverName={selectedServer?.name ?? "this server"}
         channelName={
           state.channels.find(
             (channel) => channel.id === state.selected_channel_id,
