@@ -3,7 +3,7 @@ use serde::Serialize;
 use crate::models::{Decision, DecisionRequest, DecisionResolution, RequestStatus, UserDecision};
 
 /// Decision-focused projection of a request (status, recorded decisions, and the
-/// digest), used by the decision/callback responses. The full request wire shape
+/// digest), used by the decision and wait responses. The full request wire shape
 /// is `nod_proto::Request`, built via `DecisionRequest::to_wire`.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct RequestDecisionView {
@@ -40,25 +40,24 @@ impl RequestDecisionView {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub(crate) struct CallbackPayload {
-    pub request_id: String,
-    pub channel_id: String,
-    pub status: RequestStatus,
-    pub decision: Option<Decision>,
-    pub decisions: Vec<UserDecision>,
-    pub decision_resolution: DecisionResolution,
+pub(crate) struct CallbackPayload<'a> {
+    pub request_id: &'a str,
+    pub channel_id: &'a str,
+    pub status: &'a RequestStatus,
+    pub decision: Option<&'a Decision>,
+    pub decisions: &'a [UserDecision],
+    pub decision_resolution: &'a DecisionResolution,
 }
 
-impl CallbackPayload {
-    pub(crate) fn from_request(request: &DecisionRequest) -> Self {
-        let decision_view = RequestDecisionView::from_request(request);
+impl<'a> CallbackPayload<'a> {
+    pub(crate) fn from_request(request: &'a DecisionRequest) -> Self {
         Self {
-            request_id: decision_view.request_id,
-            channel_id: request.channel_id.clone(),
-            status: decision_view.status,
-            decision: decision_view.decision,
-            decisions: decision_view.decisions,
-            decision_resolution: decision_view.decision_resolution,
+            request_id: &request.id,
+            channel_id: &request.channel_id,
+            status: &request.status,
+            decision: request.decision.as_ref(),
+            decisions: &request.user_decisions,
+            decision_resolution: &request.decision_resolution,
         }
     }
 }
