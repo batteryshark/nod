@@ -148,18 +148,6 @@ export function optionRequiresText(option: RequestOption): boolean {
   return option.requires_text || option.kind.endsWith("_with_text");
 }
 
-export interface DecisionAction {
-  /** Submitted when the notes field is empty. */
-  option: RequestOption;
-  /** Submitted instead when notes are filled in, so the issuer sees the with-text option. */
-  withTextOption?: RequestOption;
-}
-
-// Option IDs and labels are issuer-defined contracts, even when kinds match.
-export function decisionActions(request: NodRequest): DecisionAction[] {
-  return submittableOptions(request).map((option) => ({ option }));
-}
-
 export function safeWebUrl(value: string): string | undefined {
   try {
     const url = new URL(value);

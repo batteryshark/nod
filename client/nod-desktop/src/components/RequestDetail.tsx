@@ -2,7 +2,7 @@ import { Check, Copy, ExternalLink, X } from "lucide-react";
 import { useRef, useState } from "react";
 import { RequestImage } from "./RequestImage";
 import Markdown from "react-markdown";
-import { decisionActions, isValueUnsupported, receiptValue, VALUE_UNSUPPORTED_INSTRUCTION, optionRequiresText, safeWebUrl } from "../domain";
+import { submittableOptions, isValueUnsupported, receiptValue, VALUE_UNSUPPORTED_INSTRUCTION, optionRequiresText, safeWebUrl } from "../domain";
 import type { NodRequest, RequestOption } from "../types";
 
 interface RequestDetailProps {
@@ -38,8 +38,8 @@ export function RequestDetail({
     return (
       <section className="detail empty">Select a request to review</section>
     );
-  const actions = decisionActions(request);
-  const hasNotes = actions.some(({ option }) => optionRequiresText(option));
+  const options = submittableOptions(request);
+  const hasNotes = options.some(optionRequiresText);
   const expired = request.expires_at
     ? Date.parse(request.expires_at) <= Date.now()
     : false;
@@ -180,7 +180,7 @@ export function RequestDetail({
         <div className="options">
           {isValueUnsupported(request) ? <p role="note">{VALUE_UNSUPPORTED_INSTRUCTION}</p> : null}
           <div className="optionButtons">
-            {actions.map(({ option }) => {
+            {options.map((option) => {
               const reject =
                 option.destructive || option.kind.startsWith("reject");
               return (

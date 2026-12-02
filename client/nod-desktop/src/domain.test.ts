@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  decisionActions,
   isValueUnsupported,
   parseEnrollmentLink,
   REQUEST_SIGNING_VERSIONS,
@@ -213,13 +212,14 @@ describe("domain helpers", () => {
     });
   });
 
-  it("uses request options when the request defines them", () => {
-    const options = submittableOptions({
-      ...baseRequest,
-      options: [baseOption],
-    });
-
-    expect(options).toEqual([baseOption]);
+  it("keeps issuer options in order, including options with related kinds", () => {
+    const options: RequestOption[] = [
+      baseOption,
+      { ...baseOption, id: "approve_notes", label: "Approve with notes", kind: "approve_with_text" },
+      { ...baseOption, id: "later", label: "Decide later", kind: "custom" },
+      { ...baseOption, id: "approve-later", label: "Approve later" },
+    ];
+    expect(submittableOptions({ ...baseRequest, options })).toEqual(options);
   });
 
   it("treats explicit text options as requiring text", () => {
@@ -327,53 +327,6 @@ describe("renderedRequestDigest", () => {
     expect(
       renderedRequestDigest({ ...baseRequest, request_digest: "" }),
     ).toBeNull();
-  });
-});
-
-describe("decisionActions", () => {
-  const approveWithText: RequestOption = {
-    ...baseOption,
-    id: "approve_notes",
-    label: "Approve with notes",
-    kind: "approve_with_text",
-  };
-  const reject: RequestOption = {
-    ...baseOption,
-    id: "reject",
-    label: "Reject",
-    kind: "reject",
-    destructive: true,
-  };
-
-  it("preserves every issuer option even when kinds are related", () => {
-    const options = [
-      baseOption,
-      approveWithText,
-      reject,
-      { ...baseOption, id: "approve-later", label: "Approve later" },
-    ];
-    expect(
-      decisionActions({ ...baseRequest, options }).map(
-        (action) => action.option,
-      ),
-    ).toEqual(options);
-  });
-
-  it("keeps unpaired with-text and custom options standalone", () => {
-    const custom: RequestOption = {
-      ...baseOption,
-      id: "later",
-      kind: "custom",
-    };
-    const actions = decisionActions({
-      ...baseRequest,
-      options: [approveWithText, custom],
-    });
-
-    expect(actions).toHaveLength(2);
-    expect(actions[0].option.id).toBe("approve_notes");
-    expect(actions[0].withTextOption).toBeUndefined();
-    expect(actions[1].option.id).toBe("later");
   });
 });
 
