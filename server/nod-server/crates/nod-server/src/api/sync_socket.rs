@@ -6,11 +6,12 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use serde_json::{json, Value};
+use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{interval, timeout, Duration};
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
-use crate::{auth, error::ApiError, state::AppState, sync};
+use crate::{auth, error::ApiError, models::SyncEnvelope, state::AppState, sync};
 
 /// The device token travels only in the upgrade request's `Authorization:
 /// Bearer` header, never in the URL: proxies and browsers log request lines,
@@ -39,12 +40,18 @@ pub(super) async fn sync_socket(
         .into_response())
 }
 
+enum SyncUpdate {
+    Broadcast(SyncEnvelope),
+    Lagged(u64),
+    PeriodicResync,
+}
+
 pub(super) async fn handle_socket(
     socket: WebSocket,
     state: AppState,
     device_id: String,
     user_id: String,
-    capable: bool,
+    value_capable: bool,
 ) {
     let mut rx = state.sync.subscribe();
     let mut authorization_check = interval(Duration::from_secs(15));
@@ -64,72 +71,46 @@ pub(super) async fn handle_socket(
     }
 
     loop {
-        tokio::select! {
-            msg = rx.recv() => {
-                match msg {
-                    Ok(envelope) => {
-                        // The database is authoritative even if a revocation
-                        // broadcast was missed or this client ignores it.
-                        if !device_is_active(&state, &device_id).await {
-                            break;
-                        }
-                        if let Some(targets) = envelope.target_user_ids.as_ref() {
-                            if !targets.iter().any(|target| target == &user_id) {
-                                continue;
-                            }
-                        }
-                        if let Some(request_id) = envelope.payload.get("request").and_then(|request| request.get("id")).and_then(Value::as_str) {
-                            match crate::db::request_delivery_eligible(&state.pool, request_id, &user_id).await {
-                                Ok(true) => {},
-                                Ok(false) => continue,
-                                Err(error) => { tracing::warn!(%error, "closing socket after delivery eligibility check failed"); break; }
-                            }
-                        }
-                        let mut envelope = sync_envelope_for_user(envelope, &user_id);
-                        if !capable {
-                            if let Some(request) = envelope.payload.get_mut("request") {
-                                // Fail closed if an internal malformed request cannot be projected.
-                                let Ok(wire) = serde_json::from_value::<nod_proto::Request>(request.clone()) else { break; };
-                                *request = serde_json::to_value(wire.legacy_value_projection()).expect("wire serialization");
-                            }
-                        }
-                        if !send_envelope(&mut sender, &envelope).await {
-                            break;
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                        if !device_is_active(&state, &device_id).await {
-                            break;
-                        }
-                        let envelope = lagged_resync(skipped);
-                        if !send_envelope(&mut sender, &envelope).await {
-                            break;
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                }
-            }
-            _ = authorization_check.tick() => {
-                if !device_is_active(&state, &device_id).await {
+        let update = tokio::select! {
+            msg = rx.recv() => match msg {
+                Ok(envelope) => SyncUpdate::Broadcast(envelope),
+                Err(RecvError::Lagged(skipped)) => SyncUpdate::Lagged(skipped),
+                Err(RecvError::Closed) => break,
+            },
+            _ = authorization_check.tick() => SyncUpdate::PeriodicResync,
+            incoming = receiver.next() => match incoming {
+                Some(Ok(Message::Close(_))) | None => break,
+                Some(Ok(_)) => continue,
+                Some(Err(err)) => {
+                    tracing::debug!(error = %err, "websocket receive error");
                     break;
                 }
-                // A missing post-commit broadcast is not reported as Lagged.
-                // Ask existing clients for an authoritative snapshot even on a quiet socket.
-                let envelope = sync::device_update("resync_required", json!({}));
-                if !send_envelope(&mut sender, &envelope).await {
-                    break;
-                }
-            }
-            incoming = receiver.next() => {
-                match incoming {
-                    Some(Ok(Message::Close(_))) | None => break,
-                    Some(Ok(_)) => {},
-                    Some(Err(err)) => {
-                        tracing::debug!(error = %err, "websocket receive error");
+            },
+        };
+        // Check the database even on a quiet socket or after a missed broadcast.
+        if !device_is_active(&state, &device_id).await {
+            break;
+        }
+        let envelope = match update {
+            SyncUpdate::Lagged(skipped) => lagged_resync(skipped),
+            SyncUpdate::PeriodicResync => sync::device_update("resync_required", json!({})),
+            SyncUpdate::Broadcast(envelope) => {
+                match user_can_receive(&state, &envelope, &user_id).await {
+                    Ok(false) => continue,
+                    Err(error) => {
+                        tracing::warn!(%error, "closing socket after delivery eligibility check failed");
                         break;
                     }
+                    Ok(true) => {}
                 }
+                let Some(projected) = project_for_device(envelope, &user_id, value_capable) else {
+                    break;
+                };
+                projected
             }
+        };
+        if !send_envelope(&mut sender, &envelope).await {
+            break;
         }
     }
     let _ = send_message(&mut sender, Message::Close(None)).await;
@@ -145,7 +126,7 @@ where
     )
 }
 
-fn lagged_resync(skipped: u64) -> crate::models::SyncEnvelope {
+fn lagged_resync(skipped: u64) -> SyncEnvelope {
     sync::device_update("resync_required", json!({ "skipped": skipped }))
 }
 
@@ -182,27 +163,47 @@ async fn device_is_active(state: &AppState, device_id: &str) -> bool {
 fn sync_hello(
     device_id: &str,
     notification_delivery: &crate::models::NotificationDelivery,
-) -> crate::models::SyncEnvelope {
+) -> SyncEnvelope {
     sync::device_update(
         "hello",
         json!({ "device_id": device_id, "notification_delivery": notification_delivery }),
     )
 }
 
-fn sync_envelope_for_user(
-    mut envelope: crate::models::SyncEnvelope,
+async fn user_can_receive(
+    state: &AppState,
+    envelope: &SyncEnvelope,
     user_id: &str,
-) -> crate::models::SyncEnvelope {
-    let is_targeted = envelope.target_user_ids.is_some();
-    if !is_targeted {
-        return envelope;
+) -> Result<bool, ApiError> {
+    if let Some(targets) = &envelope.target_user_ids {
+        if !targets.iter().any(|target| target == user_id) {
+            return Ok(false);
+        }
     }
-    envelope.target_user_ids = None;
-    // Targeted fanout strips other recipients and per-user decisions before socket delivery.
-    if let Some(request_value) = envelope.payload.get_mut("request") {
-        filter_request_for_user(request_value, user_id);
+    match envelope.payload["request"]["id"].as_str() {
+        Some(id) => crate::db::request_delivery_eligible(&state.pool, id, user_id).await,
+        None => Ok(true),
     }
-    envelope
+}
+
+fn project_for_device(
+    mut envelope: SyncEnvelope,
+    user_id: &str,
+    value_capable: bool,
+) -> Option<SyncEnvelope> {
+    let targeted = envelope.target_user_ids.take().is_some();
+    if let Some(request) = envelope.payload.get_mut("request") {
+        if targeted {
+            filter_request_for_user(request, user_id);
+        }
+        if !value_capable {
+            // Never fall back to sending the original request if projection fails.
+            let wire = serde_json::from_value::<nod_proto::Request>(request.clone()).ok()?;
+            *request =
+                serde_json::to_value(wire.legacy_value_projection()).expect("wire serialization");
+        }
+    }
+    Some(envelope)
 }
 
 fn filter_request_for_user(request: &mut Value, user_id: &str) {
@@ -321,7 +322,7 @@ mod tests {
         );
         let mut envelope = envelope;
         envelope.target_user_ids = Some(vec!["alice".into(), "bob".into()]);
-        let projected = super::sync_envelope_for_user(envelope, "alice");
+        let projected = super::project_for_device(envelope, "alice", true).unwrap();
         assert!(projected.target_user_ids.is_none());
         let request = &projected.payload["request"];
         assert_eq!(request["recipients"], json!(["alice"]));
