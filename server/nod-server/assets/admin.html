@@ -1044,6 +1044,31 @@
     </div>
   </main>
 
+  <template id="issuerNoteTemplate">
+    <form class="stack" autocomplete="off">
+      <h3>Issuer risk note</h3>
+      <p>One default for this issuer. Matching notes in the server file take precedence.
+        Only new, eligible guest cards use the signal. Host requests and existing cards are unchanged.</p>
+      <fieldset class="stack" disabled>
+        <legend>Default note</legend>
+        <label>Signal
+          <select name="signal">
+            <option value="routine">Routine</option>
+            <option value="caution">Caution</option>
+          </select>
+        </label>
+        <label>Private note (up to 160 characters; not shown on cards)
+          <textarea name="note" required rows="3" spellcheck="false"></textarea>
+        </label>
+        <div class="row">
+          <button type="submit" class="primary">Save note</button>
+          <button type="button" name="removeNote">Remove note</button>
+        </div>
+      </fieldset>
+      <p role="status">Loading note…</p>
+    </form>
+  </template>
+
   <script>
     const basePath = location.pathname.replace(/\/admin\/?$/, "");
     const adminBase = `${basePath}/admin`;
@@ -2940,6 +2965,7 @@ large: Large</textarea></label><label id="testAnswerChoiceDefaultLabel">Default 
       results.get('tokensBody').input.value = tokenQueries[button.dataset.tokenMode];
       modes.querySelectorAll('button').forEach((node) => node.setAttribute('aria-pressed', String(node === button)));
       results.get('tokensBody').input.setAttribute('aria-label', button.dataset.tokenMode === 'revoked' ? 'Search revoked tokens' : 'Search active tokens');
+      if (previous !== button.dataset.tokenMode) selectedToken = null;
       renderTokens(); paginate('tokensBody',true); renderTokenInspector();
     });
     const tokenLayout = document.createElement('div'); tokenLayout.className = 'task-layout';
@@ -2948,11 +2974,76 @@ large: Large</textarea></label><label id="testAnswerChoiceDefaultLabel">Default 
     [...tokenPanel.children].filter((node) => !node.classList.contains('split')).forEach((node) => tokenList.append(node));
     tokenLayout.append(tokenList,tokenInspector); tokenPanel.append(tokenLayout);
     let selectedToken = null;
+    const pendingNoteWrites = new Map();
+    async function openNoteEditor(tokenId) {
+      // Each selection owns a fresh form. A late read or write cannot target its replacement.
+      const form = $('issuerNoteTemplate').content.firstElementChild.cloneNode(true);
+      tokenInspector.append(form);
+      const fields = form.querySelector('fieldset');
+      const { signal, note, removeNote } = form.elements;
+      const status = form.querySelector('[role=status]');
+      const path = `/issuer-tokens/${encodeURIComponent(tokenId)}/advisor-note`;
+
+      async function write(method) {
+        if (fields.disabled) return;
+        const text = note.value.trim();
+        if (method === 'PUT' && (!text || [...note.value].length > 160)) {
+          status.textContent = 'Enter a nonblank note of at most 160 characters.';
+          note.focus();
+          return;
+        }
+        fields.disabled = true;
+        status.textContent = method === 'PUT' ? 'Saving note…' : 'Removing note…';
+        const request = api(path, method === 'PUT'
+          ? { method, body: JSON.stringify({ signal: signal.value, note: text }) }
+          : { method });
+        pendingNoteWrites.set(tokenId, request);
+        try {
+          await request;
+          if (!form.isConnected) return;
+          if (method === 'DELETE') form.reset(); else note.value = text;
+          removeNote.disabled = method === 'DELETE';
+          status.textContent = method === 'PUT' ? 'Note saved.' : 'Note removed.';
+        } catch {
+          if (form.isConnected) status.textContent = 'Change not confirmed. Close and reopen this issuer to check the stored note.';
+        } finally {
+          pendingNoteWrites.delete(tokenId);
+          fields.disabled = false;
+        }
+      }
+      form.addEventListener('submit', (event) => { event.preventDefault(); write('PUT'); });
+      removeNote.addEventListener('click', () => write('DELETE'));
+      form.addEventListener('input', () => { status.textContent = 'Unsaved changes.'; });
+      try {
+        // If the operator left during a save and came back, read after that write.
+        await pendingNoteWrites.get(tokenId)?.catch(() => {});
+        if (!form.isConnected) return;
+        const data = await api(path);
+        if (!form.isConnected) return;
+        if (data.note !== null) {
+          if (!['routine','caution'].includes(data.note?.signal) || typeof data.note.note !== 'string') throw new Error();
+          signal.value = data.note.signal;
+          note.value = data.note.note;
+        }
+        removeNote.disabled = data.note === null;
+        status.textContent = data.note === null ? 'No default note.' : 'Stored note.';
+        fields.disabled = false;
+      } catch {
+        if (form.isConnected) status.textContent = 'Could not read the note. Close and reopen this issuer to retry.';
+      }
+    }
     function renderTokenInspector() {
       const token = state.tokens.find((item) => item.id === selectedToken);
       $('openTokenModal').classList.toggle('primary',!token);
       if (!token) { tokenInspector.replaceChildren(); return; }
-      tokenInspector.innerHTML = `<div class="split"><h2 tabindex="-1">${esc(token.name)}</h2><button data-close-token>Close</button></div><dl><dt>Status</dt><dd>${token.revoked_at ? 'Revoked' : 'Active'}</dd><dt>Scopes</dt><dd>${renderTokenChannelScopes(token)}</dd><dt>Created</dt><dd>${esc(formatDate(token.created_at)) || 'Not available'}</dd><dt>ID</dt><dd>${esc(token.id)}</dd>${token.revoked_at ? `<dt>Revoked</dt><dd>${esc(formatDate(token.revoked_at))}</dd>` : ''}</dl>${!token.revoked_at ? `<button class="danger primary" data-revoke-token="${esc(token.id)}">Revoke ${esc(token.name)}</button>` : ''}`;
+      let details = tokenInspector.firstElementChild;
+      if (details?.dataset.tokenId !== token.id) {
+        details = document.createElement('div');
+        details.dataset.tokenId = token.id;
+        tokenInspector.replaceChildren(details);
+        openNoteEditor(token.id);
+      }
+      details.innerHTML = `<div class="split"><h2 tabindex="-1">${esc(token.name)}</h2><button data-close-token>Close</button></div><dl><dt>Status</dt><dd>${token.revoked_at ? 'Revoked' : 'Active'}</dd><dt>Scopes</dt><dd>${renderTokenChannelScopes(token)}</dd><dt>Created</dt><dd>${esc(formatDate(token.created_at)) || 'Not available'}</dd><dt>ID</dt><dd>${esc(token.id)}</dd>${token.revoked_at ? `<dt>Revoked</dt><dd>${esc(formatDate(token.revoked_at))}</dd>` : ''}</dl>${!token.revoked_at ? `<button class="danger primary" data-revoke-token="${esc(token.id)}">Revoke ${esc(token.name)}</button>` : ''}`;
       $('tokensBody').querySelectorAll('tr').forEach((row) => row.classList.toggle('selected', row.querySelector('[data-inspect-token]')?.dataset.inspectToken === selectedToken));
     }
     document.addEventListener('click', (event) => {

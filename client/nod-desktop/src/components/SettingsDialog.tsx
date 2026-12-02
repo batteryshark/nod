@@ -3,6 +3,7 @@ import { NotificationSettings } from "./settings/NotificationSettings";
 import type { DesktopPreferences } from "../dto/desktopPreferences";
 import { X } from "lucide-react";
 import { NOTIFICATION_SOUND_OPTIONS } from "../app/state";
+import { safeWebUrl } from "../domain";
 import type { Channel, ClientState, UserDevice } from "../types";
 import { ChannelSubscriptions } from "./settings/ChannelSubscriptions";
 import { DestructiveSettingsControls } from "./settings/DestructiveSettingsControls";
@@ -12,6 +13,7 @@ export interface SettingsDialogCommands {
   clearSelectedChannel: () => Promise<boolean>;
   closeSettings: () => void;
   forgetSelectedServer: () => Promise<boolean>;
+  openUrl: (url: string) => Promise<void>;
   renameUserDevice: (deviceId: string, name: string) => Promise<boolean>;
   revokeUserDevice: (deviceId: string) => Promise<boolean>;
   toggleChannelSubscription: (channel: Channel) => Promise<void>;
@@ -38,6 +40,14 @@ export function SettingsDialog({
   autostart,
   error,
 }: SettingsDialogProps): JSX.Element {
+  const server = state.servers.find((item) => item.id === state.selected_server_id);
+  const base = server && safeWebUrl(server.base_url_string);
+  const admin = base ? new URL(base) : null;
+  if (admin) {
+    admin.pathname = admin.pathname.replace(/\/+$/, "") + "/admin";
+    admin.search = "";
+    admin.hash = "tokens";
+  }
   return (
     <Modal title="Settings" onClose={commands.closeSettings}>
       <header>
@@ -50,6 +60,16 @@ export function SettingsDialog({
           <X size={16} />
         </button>
       </header>
+      {admin && server && (
+        <section className="settingsSection">
+          <h3>Issuer risk notes</h3>
+          <p>Opens {server.name} in your browser. Admin sign-in is required.
+            Select an issuer in Tokens to edit its private note.</p>
+          <button type="button" onClick={() => void commands.openUrl(admin.href)}>
+            Open server admin
+          </button>
+        </section>
+      )}
       <label>
         Notification Sound
         <select
@@ -83,10 +103,7 @@ export function SettingsDialog({
         onRevokeDevice={commands.revokeUserDevice}
       />
       <DestructiveSettingsControls
-        serverName={
-          state.servers.find((server) => server.id === state.selected_server_id)
-            ?.name ?? "this server"
-        }
+        serverName={server?.name ?? "this server"}
         channelName={
           state.channels.find(
             (channel) => channel.id === state.selected_channel_id,
