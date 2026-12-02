@@ -1,57 +1,63 @@
 import { useEffect, useRef, useState } from "react";
 import { queryHistory } from "../commands";
 import type { NodRequest } from "../types";
+
 interface Props {
   serverId: string;
   channelId?: string;
   onSelect: (request: NodRequest) => Promise<void>;
 }
+
+function appendOlderRequests(shown: NodRequest[], older: NodRequest[]): NodRequest[] {
+  const shownIds = new Set(shown.map((request) => request.id));
+  return shown.concat(older.filter((request) => !shownIds.has(request.id)));
+}
+
 export function HistorySearch({
   serverId,
   channelId,
   onSelect,
 }: Props): JSX.Element {
-  const [search, setSearch] = useState("");
+  const [searchDraft, setSearchDraft] = useState("");
+  const committedSearch = useRef("");
   const [result, setResult] = useState<NodRequest[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [loaded, setLoaded] = useState(false);
-  const generation = useRef(0);
-  const committedSearch = useRef("");
+  const latestLoad = useRef(0);
+  // Switching server or channel unmounts this list. Ignore its outstanding reply.
   useEffect(
     () => () => {
-      generation.current += 1;
+      latestLoad.current += 1;
     },
     [],
   );
-  async function load(more: boolean): Promise<void> {
+
+  async function loadPage(before?: string): Promise<void> {
     if (busy) return;
-    const current = ++generation.current;
+    const loadId = ++latestLoad.current;
+    const isCurrent = () => loadId === latestLoad.current;
     setBusy(true);
     setError("");
-    if (!more) committedSearch.current = search;
+    if (!before) committedSearch.current = searchDraft;
     try {
       const page = await queryHistory({
         server_id: serverId,
         channel_id: channelId,
         search: committedSearch.current || undefined,
-        before: more ? (cursor ?? undefined) : undefined,
+        before,
         limit: 25,
       });
-      if (generation.current !== current) return;
-      setResult((old) => {
-        if (!more) return page.requests;
-        const oldIds = new Set(old.map((request) => request.id));
-        const older = page.requests.filter((request) => !oldIds.has(request.id));
-        return old.concat(older);
-      });
+      if (!isCurrent()) return;
+      if (before) setResult((shown) => appendOlderRequests(shown, page.requests));
+      else setResult(page.requests);
       setCursor(page.next_cursor ?? null);
       setLoaded(true);
     } catch (reason) {
-      if (generation.current === current) setError(String(reason));
+      if (isCurrent()) setError(String(reason));
     } finally {
-      if (generation.current === current) setBusy(false);
+      if (isCurrent()) setBusy(false);
     }
   }
   return (
@@ -64,15 +70,15 @@ export function HistorySearch({
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          void load(false);
+          void loadPage();
         }}
       >
         <label>
           History search
           <input
             type="search"
-            value={search}
-            onChange={(event) => setSearch(event.currentTarget.value)}
+            value={searchDraft}
+            onChange={(event) => setSearchDraft(event.currentTarget.value)}
             placeholder="Search or leave blank for recent history"
           />
         </label>
@@ -99,7 +105,7 @@ export function HistorySearch({
         </button>
       ))}
       {cursor ? (
-        <button type="button" disabled={busy} onClick={() => void load(true)}>
+        <button type="button" disabled={busy} onClick={() => void loadPage(cursor)}>
           Load older requests
         </button>
       ) : null}
