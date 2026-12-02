@@ -150,7 +150,6 @@ impl StateReducer {
         self.remember_pending_requests(&pending_requests);
 
         self.update_visible_requests();
-        self.ensure_selected_request();
         self.state.last_error = None;
         self.state.last_synced_at = Some(chrono::Utc::now().to_rfc3339());
         notification_candidates
@@ -196,8 +195,14 @@ impl StateReducer {
     }
 
     fn update_visible_requests(&mut self) {
-        self.state.requests = self
-            .visible_requests_for_selected_channel(self.requests_by_id.values().cloned().collect());
+        let channel_id = self.state.selected_channel_id.as_deref();
+        let requests = self
+            .requests_by_id
+            .values()
+            .filter(|request| channel_id.is_none_or(|id| request.channel_id == id))
+            .cloned()
+            .collect();
+        self.state.requests = visible_requests(requests);
         self.ensure_selected_request();
     }
 
@@ -363,19 +368,6 @@ impl StateReducer {
         }
         self.known_pending_request_channels
             .insert(request.id.clone(), request.channel_id.clone());
-    }
-
-    fn visible_requests_for_selected_channel(&self, requests: Vec<Request>) -> Vec<Request> {
-        if let Some(channel_id) = self.state.selected_channel_id.as_deref() {
-            visible_requests(
-                requests
-                    .into_iter()
-                    .filter(|request| request.channel_id == channel_id)
-                    .collect(),
-            )
-        } else {
-            visible_requests(requests)
-        }
     }
 
     fn ensure_selected_request(&mut self) {
