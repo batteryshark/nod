@@ -18,6 +18,9 @@ pub struct AppState {
     pub(crate) publisher_health: crate::services::lifecycle_publish::PublisherHealth,
     pub(crate) config: Arc<Config>,
     pub(crate) pool: SqlitePool,
+    // SQLite has one writer. Queue competing request transactions here instead
+    // of making pool workers sleep and retry BEGIN IMMEDIATE against each other.
+    pub(crate) request_writer: Arc<tokio::sync::Mutex<()>>,
     pub(crate) audit: AuditLogger,
     pub(crate) sync: SyncSender,
     pub(crate) push: PushRegistry,
@@ -36,6 +39,7 @@ impl AppState {
             publisher_health: Default::default(),
             config: Arc::new(config),
             pool,
+            request_writer: Default::default(),
             audit,
             sync: sync::sender(),
             push: built_push.registry,

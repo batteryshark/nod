@@ -305,6 +305,7 @@ mod tests {
         let audit = AuditLogger::new(config.data_dir.clone()).await.unwrap();
         let state = AppState {
             config: Arc::new(config),
+            request_writer: Default::default(),
             pool,
             audit,
             sync: crate::sync::sender(),

@@ -231,6 +231,7 @@ mod tests {
             .unwrap();
         AppState {
             config: std::sync::Arc::new(config),
+            request_writer: Default::default(),
             pool,
             audit,
             sync: crate::sync::sender(),

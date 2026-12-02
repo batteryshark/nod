@@ -140,7 +140,7 @@ pub async fn authenticate(
 
     let hash = hash_secret(token);
     if let Some(device) = find_device_by_hash(pool, &hash).await? {
-        touch_device(pool, &device.id).await?;
+        touch_device(pool, &device).await?;
         return Ok(Principal::Device(Box::new(device)));
     }
 
@@ -157,7 +157,7 @@ pub async fn require_device(headers: &HeaderMap, pool: &SqlitePool) -> Result<De
     let device = find_device_by_hash(pool, &hash)
         .await?
         .ok_or(ApiError::Unauthorized)?;
-    touch_device(pool, &device.id).await?;
+    touch_device(pool, &device).await?;
     Ok(device)
 }
 
@@ -267,13 +267,16 @@ pub async fn find_issuer_token_by_hash(
     .transpose()
 }
 
-async fn touch_device(pool: &SqlitePool, device_id: &str) -> Result<(), ApiError> {
-    let cutoff = (Utc::now() - chrono::Duration::seconds(30))
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+async fn touch_device(pool: &SqlitePool, device: &Device) -> Result<(), ApiError> {
+    let cutoff = Utc::now() - chrono::Duration::seconds(30);
+    // Even an UPDATE that matches no rows competes for SQLite's writer lock.
+    if device.last_seen_at.timestamp_millis() >= cutoff.timestamp_millis() {
+        return Ok(());
+    }
     sqlx::query("UPDATE devices SET last_seen_at = ? WHERE id = ? AND last_seen_at < ? AND revoked_at IS NULL")
         .bind(crate::db::now_string())
-        .bind(device_id)
-        .bind(cutoff)
+        .bind(&device.id)
+        .bind(cutoff.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
         .execute(pool)
         .await?;
     Ok(())
