@@ -27,24 +27,36 @@ export function RequestDetail({
 }: RequestDetailProps): JSX.Element {
   // Keep unsent text per server/request while navigating; never persist sensitive notes to disk.
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState<string | null>(null);
+  const [submittingCard, setSubmittingCard] = useState<string | null>(null);
+  // A second click can arrive before React disables the buttons.
   const inFlight = useRef(false);
   const [feedback, updateFeedback] = useState({ key: "", message: "" });
-  const key = `${serverId}:${request?.id ?? ""}`;
+  const cardKey = `${serverId}:${request?.id ?? ""}`;
   const setFeedback = (message: string): void =>
-    updateFeedback({ key, message });
-  const notes = drafts[key] ?? "";
-  const trimmedNotes = notes.trim();
+    updateFeedback({ key: cardKey, message });
+  const notes = drafts[cardKey] ?? "";
+  function setDraft(text: string | undefined): void {
+    setDrafts((current) => {
+      const next = { ...current };
+      if (text === undefined) delete next[cardKey];
+      else next[cardKey] = text;
+      return next;
+    });
+  }
+
   if (!request)
     return (
       <section className="detail empty">Select a request to review</section>
     );
   const options = submittableOptions(request);
   const advice = request.risk_advice;
-  const hasNotes = options.some(optionRequiresText);
+  // Text-capable options expose one optional note shared by all answers.
+  const showNotes = options.some(optionRequiresText);
   const expired = request.expires_at
     ? Date.parse(request.expires_at) <= Date.now()
     : false;
+  const answersLocked = submittingCard !== null || expired;
+  const recordingThisCard = submittingCard === cardKey;
   const image = request.image_url ? safeWebUrl(request.image_url) : undefined;
   const decisions = request.decisions.length
     ? request.decisions.map((entry) => entry.decision)
@@ -55,26 +67,23 @@ export function RequestDetail({
   async function submit(option: RequestOption): Promise<void> {
     if (!request || isValueUnsupported(request) || inFlight.current) return;
     inFlight.current = true;
-    setBusy(key);
+    setSubmittingCard(cardKey);
     setFeedback("");
     try {
-      if (await onOption(request, option, trimmedNotes || undefined)) {
-        setDrafts((current) => {
-          const next = { ...current };
-          delete next[key];
-          return next;
-        });
-        setFeedback(`${option.label} recorded.`);
-      } else {
+      const recorded = await onOption(request, option, notes.trim() || undefined);
+      if (!recorded) {
         setFeedback(
           "Decision was not confirmed. Your notes are kept; refresh or retry.",
         );
+        return;
       }
+      setDraft(undefined);
+      setFeedback(`${option.label} recorded.`);
     } catch (error) {
       setFeedback(String(error));
     } finally {
       inFlight.current = false;
-      setBusy(null);
+      setSubmittingCard(null);
     }
   }
 
@@ -93,13 +102,13 @@ export function RequestDetail({
     <section
       className="detail"
       aria-label="Request details"
-      aria-busy={busy === key}
+      aria-busy={recordingThisCard}
     >
       <header>
         <span className={`pill ${request.status}`}>{request.status}</span>
         <h2>{request.title}</h2>
         <p>{request.summary}</p>
-        {advice && <RiskAssessment key={key} advice={advice} />}
+        {advice && <RiskAssessment key={cardKey} advice={advice} />}
         <small>
           Channel: {request.channel_id} ·{" "}
           {request.decision_resolution === "per_user"
@@ -169,9 +178,7 @@ export function RequestDetail({
                   type="button"
                   key={option.id}
                   className={reject ? "danger" : ""}
-                  disabled={
-                    busy !== null || expired
-                  }
+                  disabled={answersLocked}
                   onClick={() => void submit(option)}
                 >
                   {option.kind === "open" ? (
@@ -186,23 +193,20 @@ export function RequestDetail({
               );
             })}
           </div>
-          {hasNotes ? (
+          {showNotes ? (
             <label className="optionNotes">
               Notes (optional)
               <textarea
                 value={notes}
-                disabled={busy === key}
-                onChange={(event) => {
-                  const value = event.currentTarget.value;
-                  setDrafts((current) => ({ ...current, [key]: value }));
-                }}
+                disabled={recordingThisCard}
+                onChange={(event) => setDraft(event.currentTarget.value)}
                 placeholder="Sent with whichever decision you pick"
                 rows={3}
                 maxLength={16384}
               />
             </label>
           ) : null}
-          {busy === key ? <p role="status">Recording decision…</p> : null}
+          {recordingThisCard ? <p role="status">Recording decision…</p> : null}
         </div>
       ) : null}
       {decisions.map((decision, index) => (
@@ -233,7 +237,7 @@ export function RequestDetail({
         </button>
       </footer>
       <p role="status" className="muted">
-        {feedback.key === key ? feedback.message : ""}
+        {feedback.key === cardKey ? feedback.message : ""}
       </p>
     </section>
   );
