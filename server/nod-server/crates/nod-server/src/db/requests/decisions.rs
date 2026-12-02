@@ -25,16 +25,40 @@ pub async fn record_decision(
     submission: DecisionSubmission<'_>,
 ) -> Result<DecisionRequest, ApiError> {
     let request_id = submission.request_id;
-    let option_id = submission.option_id;
-    let actor_device = submission.actor_device;
-    let actor_user_id = submission.actor_user_id;
-    let submitted_decision = submission.decision;
     let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
     let request = get_request_on(&mut transaction, request_id).await?;
+
+    validate_value_submission(&request, &submission)?;
+    authorize_deciding_actor(&mut transaction, &request, &submission).await?;
+    let option = pending_option(&request, submission.option_id)?;
+    let decision =
+        verify_decision_and_claim_nonce(&mut transaction, &request, option, submission).await?;
+
+    match request.decision_resolution {
+        DecisionResolution::PerUser => record_recipient_answer(&mut transaction, &decision).await?,
+        DecisionResolution::Shared => resolve_shared_request(&mut transaction, &decision).await?,
+    }
+    let updated = get_request_on(&mut transaction, request_id).await?;
+    crate::db::lifecycle::append_lifecycle_on(
+        &mut transaction,
+        &updated,
+        "nod.answer.recorded",
+        Some(&decision),
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(updated)
+}
+
+fn validate_value_submission(
+    request: &DecisionRequest,
+    submission: &DecisionSubmission<'_>,
+) -> Result<(), ApiError> {
+    let submitted_decision = &submission.decision;
     if let Some(field) = &request.answer_field {
-        if option_id == "__nod_value_open"
-            || actor_device.is_none()
-            || actor_user_id != actor_device.map(|d| d.user_id.as_str())
+        if submission.option_id == "__nod_value_open"
+            || submission.actor_device.is_none()
+            || submission.actor_user_id != submission.actor_device.map(|d| d.user_id.as_str())
         {
             return Err(ApiError::BadRequest(
                 "value decisions require an authenticated keyed device and real outcome".into(),
@@ -78,18 +102,26 @@ pub async fn record_decision(
             "ordinary request does not accept value payload".into(),
         ));
     }
-    if let Some(device) = actor_device {
+    Ok(())
+}
+
+async fn authorize_deciding_actor(
+    connection: &mut SqliteConnection,
+    request: &DecisionRequest,
+    submission: &DecisionSubmission<'_>,
+) -> Result<(), ApiError> {
+    if let Some(device) = submission.actor_device {
         let active: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM devices WHERE id = ? AND revoked_at IS NULL)",
         )
         .bind(&device.id)
-        .fetch_one(&mut *transaction)
+        .fetch_one(connection)
         .await?;
         if !active {
             return Err(ApiError::Unauthorized);
         }
     }
-    if let Some(user_id) = actor_user_id {
+    if let Some(user_id) = submission.actor_user_id {
         if !request
             .recipients
             .iter()
@@ -98,19 +130,22 @@ pub async fn record_decision(
             return Err(ApiError::Forbidden);
         }
     }
-    if let Some(expires_at) = request.expires_at {
-        if expires_at <= Utc::now() {
-            // The expiry sweep owns the transition and its broadcast. A
-            // rejected decision must not consume that pending transition.
-            return Err(ApiError::Conflict("request has expired".to_string()));
-        }
+    Ok(())
+}
+
+fn pending_option(request: &DecisionRequest, option_id: &str) -> Result<RequestOption, ApiError> {
+    // The expiry sweep owns the transition and its broadcast. A
+    // rejected decision must not consume that pending transition.
+    if request.expires_at.is_some_and(|expires_at| expires_at <= Utc::now()) {
+        return Err(ApiError::Conflict("request has expired".to_string()));
     }
+    // For a non-expired card a missing option is still a 404, even after resolution.
     let option = request
         .options
         .iter()
         .find(|option| option.id == option_id)
         .cloned()
-        .or_else(|| implicit_dismiss_option(&request, option_id))
+        .or_else(|| implicit_dismiss_option(request, option_id))
         .ok_or(ApiError::NotFound)?;
     if !matches!(request.status, RequestStatus::Pending) {
         return Err(ApiError::Conflict(
@@ -118,110 +153,115 @@ pub async fn record_decision(
         ));
     }
 
+    Ok(option)
+}
+
+async fn verify_decision_and_claim_nonce(
+    connection: &mut SqliteConnection,
+    request: &DecisionRequest,
+    option: RequestOption,
+    submission: DecisionSubmission<'_>,
+) -> Result<Decision, ApiError> {
     let resolved_at = Utc::now();
-    let text = submitted_decision
+    let text = submission
+        .decision
         .text
         .as_deref()
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(ToOwned::to_owned);
     let signature = verified_decision_signature(
-        &mut transaction,
-        &request,
+        connection,
+        request,
         &option,
-        actor_device,
+        submission.actor_device,
         text.as_deref(),
-        submitted_decision.signature.as_ref(),
-        submitted_decision.answer_value.as_ref(),
+        submission.decision.signature.as_ref(),
+        submission.decision.answer_value.as_ref(),
     )
     .await?;
-    let decision = Decision {
-        answer_value: submitted_decision.answer_value,
-        request_id: request_id.to_string(),
-        option_id: option.id.clone(),
-        option_kind: option.kind.clone(),
-        option_label: option.label.clone(),
+    Ok(Decision {
+        answer_value: submission.decision.answer_value,
+        request_id: submission.request_id.to_string(),
+        option_id: option.id,
+        option_kind: option.kind,
+        option_label: option.label,
         text,
-        actor_user_id: actor_user_id.map(ToOwned::to_owned),
-        actor_device_id: actor_device.map(|device| device.id.clone()),
+        actor_user_id: submission.actor_user_id.map(ToOwned::to_owned),
+        actor_device_id: submission.actor_device.map(|device| device.id.clone()),
         signature,
         resolved_at,
+    })
+}
+
+async fn record_recipient_answer(
+    connection: &mut SqliteConnection,
+    decision: &Decision,
+) -> Result<(), ApiError> {
+    let Some(user_id) = &decision.actor_user_id else {
+        return Err(ApiError::BadRequest(
+            "per-user options require a user actor".to_string(),
+        ));
     };
-    if request.decision_resolution == DecisionResolution::PerUser {
-        let Some(user_id) = actor_user_id else {
-            return Err(ApiError::BadRequest(
-                "per-user options require a user actor".to_string(),
-            ));
-        };
-
-        // Each recipient resolves their own projection; the shared request closes after the last decision.
-        let decision_json = serde_json::to_string(&decision)?;
-        let resolved_at_text = resolved_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let inserted = sqlx::query(
-            r#"
-            INSERT OR IGNORE INTO request_user_decisions (request_id, user_id, decision_json, resolved_at)
-            VALUES (?, ?, ?, ?)
-            "#,
-        )
-        .bind(request_id)
-        .bind(user_id)
-        .bind(decision_json)
-        .bind(&resolved_at_text)
-        .execute(&mut *transaction)
-        .await?;
-        if inserted.rows_affected() == 0 {
-            return Err(ApiError::Conflict(
-                "request was already handled by this user".to_string(),
-            ));
-        }
-
-        let recipient_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM request_recipients WHERE request_id = ?")
-                .bind(request_id)
-                .fetch_one(&mut *transaction)
-                .await?;
-        let decision_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM request_user_decisions WHERE request_id = ?")
-                .bind(request_id)
-                .fetch_one(&mut *transaction)
-                .await?;
-        if recipient_count > 0 && decision_count >= recipient_count {
-            sqlx::query(
-                r#"
-                UPDATE requests
-                SET status = 'resolved',
-                    resolved_at = ?,
-                    updated_at = ?
-                WHERE id = ? AND status = 'pending'
-                "#,
-            )
-            .bind(&resolved_at_text)
-            .bind(&resolved_at_text)
-            .bind(request_id)
-            .execute(&mut *transaction)
-            .await?;
-        } else {
-            sqlx::query("UPDATE requests SET updated_at = ? WHERE id = ?")
-                .bind(&resolved_at_text)
-                .bind(request_id)
-                .execute(&mut *transaction)
-                .await?;
-        }
-
-        let resolved = get_request_on(&mut transaction, request_id).await?;
-        crate::db::lifecycle::append_lifecycle_on(
-            &mut transaction,
-            &resolved,
-            "nod.answer.recorded",
-            Some(&decision),
-        )
-        .await?;
-        transaction.commit().await?;
-        return Ok(resolved);
+    let decision_json = serde_json::to_string(decision)?;
+    let resolved_at = decision
+        .resolved_at
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let inserted = sqlx::query(
+        "INSERT OR IGNORE INTO request_user_decisions (request_id, user_id, decision_json, resolved_at)
+         VALUES (?, ?, ?, ?)",
+    )
+    .bind(&decision.request_id)
+    .bind(user_id)
+    .bind(decision_json)
+    .bind(&resolved_at)
+    .execute(&mut *connection)
+    .await?;
+    if inserted.rows_affected() == 0 {
+        return Err(ApiError::Conflict(
+            "request was already handled by this user".to_string(),
+        ));
     }
 
-    let decision_json = serde_json::to_string(&decision)?;
-    let resolved_at_text = resolved_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    // Each recipient resolves their own projection; the request closes after the last answer.
+    let recipient_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM request_recipients WHERE request_id = ?")
+            .bind(&decision.request_id)
+            .fetch_one(&mut *connection)
+            .await?;
+    let decision_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM request_user_decisions WHERE request_id = ?")
+            .bind(&decision.request_id)
+            .fetch_one(&mut *connection)
+            .await?;
+    if recipient_count > 0 && decision_count >= recipient_count {
+        sqlx::query(
+            "UPDATE requests SET status = 'resolved', resolved_at = ?, updated_at = ?
+             WHERE id = ? AND status = 'pending'",
+        )
+        .bind(&resolved_at)
+        .bind(&resolved_at)
+        .bind(&decision.request_id)
+        .execute(connection)
+        .await?;
+    } else {
+        sqlx::query("UPDATE requests SET updated_at = ? WHERE id = ?")
+            .bind(&resolved_at)
+            .bind(&decision.request_id)
+            .execute(connection)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn resolve_shared_request(
+    connection: &mut SqliteConnection,
+    decision: &Decision,
+) -> Result<(), ApiError> {
+    let decision_json = serde_json::to_string(decision)?;
+    let resolved_at_text = decision
+        .resolved_at
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let updated = sqlx::query(
         r#"
         UPDATE requests
@@ -235,8 +275,8 @@ pub async fn record_decision(
     .bind(decision_json)
     .bind(&resolved_at_text)
     .bind(&resolved_at_text)
-    .bind(request_id)
-    .execute(&mut *transaction)
+    .bind(&decision.request_id)
+    .execute(connection)
     .await?;
 
     if updated.rows_affected() == 0 {
@@ -245,16 +285,7 @@ pub async fn record_decision(
         ));
     }
 
-    let resolved = get_request_on(&mut transaction, request_id).await?;
-    crate::db::lifecycle::append_lifecycle_on(
-        &mut transaction,
-        &resolved,
-        "nod.answer.recorded",
-        Some(&decision),
-    )
-    .await?;
-    transaction.commit().await?;
-    Ok(resolved)
+    Ok(())
 }
 
 async fn verified_decision_signature(
