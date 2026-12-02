@@ -3,7 +3,13 @@ import { memo, useRef, useState } from "react";
 import { RequestImage } from "./RequestImage";
 import Markdown from "react-markdown";
 import { submittableOptions, isValueUnsupported, receiptValue, VALUE_UNSUPPORTED_INSTRUCTION, optionRequiresText, safeWebUrl } from "../domain";
-import type { NodRequest, RequestOption } from "../types";
+import type { NodRequest, RequestOption, RiskLevel } from "../types";
+
+const riskLabels: Record<RiskLevel, string> = {
+  low: "Low risk",
+  medium: "Medium risk",
+  high: "High risk",
+};
 
 interface RequestDetailProps {
   request?: NodRequest;
@@ -39,6 +45,7 @@ export function RequestDetail({
       <section className="detail empty">Select a request to review</section>
     );
   const options = submittableOptions(request);
+  const advice = request.risk_advice;
   const hasNotes = options.some(optionRequiresText);
   const expired = request.expires_at
     ? Date.parse(request.expires_at) <= Date.now()
@@ -96,11 +103,29 @@ export function RequestDetail({
       <header>
         <span className={`pill ${request.status}`}>{request.status}</span>
         <h2>{request.title}</h2>
-        {request.risk_advice && (
-          <aside className={`riskAdvice ${request.risk_advice.level}`} aria-label="Nod risk advisor">
-            <strong>Nod advisor · {request.risk_advice.level} risk</strong>
-            {request.risk_advice.reason}
-          </aside>
+        {advice && (
+          <details key={key} className="riskAdvice">
+            <summary>
+              Risk review <strong className={advice.level}>{riskLabels[advice.level]}</strong>
+              {advice.level === "high" && <span> Check the basis</span>}
+            </summary>
+            <dl>
+              <dt>Basis</dt>
+              <dd>{advice.reason}</dd>
+              {advice.history && (
+                <>
+                  <dt>Caller history</dt>
+                  <dd>{advice.history}</dd>
+                </>
+              )}
+              {advice.context && (
+                <>
+                  <dt>Operator context</dt>
+                  <dd>{advice.context}</dd>
+                </>
+              )}
+            </dl>
+          </details>
         )}
         <p>{request.summary}</p>
         <small>

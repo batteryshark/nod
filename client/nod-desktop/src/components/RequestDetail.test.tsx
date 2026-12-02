@@ -69,6 +69,31 @@ function pendingRequest(options: RequestOption[]): NodRequest {
   };
 }
 
+it("discloses the high-risk basis without recording a decision", () => {
+  const request = pendingRequest([approve, reject]);
+  const props = { onOption: vi.fn(), onOpenUrl: vi.fn() };
+  const view = render(<RequestDetail request={request} {...props} />);
+  expect(screen.queryByText("Risk review")).toBeNull();
+
+  const advice = {
+    level: "high" as const,
+    reason: "Unrestricted host access.",
+    history: "A related request came from this caller.",
+    context: "Operator caution applies.",
+  };
+  view.rerender(<RequestDetail request={{ ...request, risk_advice: advice }} {...props} />);
+  const summary = screen.getByText("Risk review");
+  expect(summary).toHaveTextContent("High risk");
+  expect(screen.getByText("Check the basis")).toBeVisible();
+  expect(screen.getByText(advice.reason)).not.toBeVisible();
+  fireEvent.click(summary);
+  expect(screen.getByText(advice.reason)).toBeVisible();
+  expect(screen.getByText(advice.history)).toBeVisible();
+  expect(screen.getByText(advice.context)).toBeVisible();
+  expect(props.onOption).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+});
+
 describe("RequestDetail notes", () => {
   it.each(["schema", "placeholder", "v2", "v3", "empty"])("keeps %s value cards visible without any decision action", (mode) => {
     const request = pendingRequest(mode === "empty" ? [] : [approve, reject]);

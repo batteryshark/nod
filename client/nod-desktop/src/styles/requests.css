@@ -136,24 +136,54 @@
 }
 
 .riskAdvice {
-  border-left: 4px solid #65746c;
-  background: #e9ede7;
-  padding: 8px 12px;
-  margin: 12px 0;
+  margin: 8px 0;
+}
+
+.riskAdvice summary {
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 700;
+  padding: 6px 0;
+  width: fit-content;
 }
 
 .riskAdvice strong {
-  display: block;
+  background: #e9ede7;
+  border-radius: 999px;
+  display: inline-block;
+  font-size: 12px;
+  margin-left: 4px;
+  padding: 3px 9px;
 }
 
-.riskAdvice.medium {
-  border-color: #956309;
+.riskAdvice .medium {
   background: #f6ead0;
 }
 
-.riskAdvice.high {
-  border-color: #ab3928;
+.riskAdvice .high {
   background: #fae4dc;
+  color: #8a240f;
+}
+
+.riskAdvice summary span {
+  color: #8a240f;
+  font-size: 13px;
+  margin-left: 6px;
+}
+
+.riskAdvice dl {
+  border-left: 2px solid #ddd7cc;
+  display: block;
+  margin: 4px 0 12px;
+  overflow-wrap: anywhere;
+  padding-left: 12px;
+}
+
+.riskAdvice dt {
+  color: #5a675f;
+  font-size: 13px;
+  font-weight: 700;
+  margin: 8px 0 2px;
 }
 
 .pill {

@@ -163,6 +163,8 @@ export type RiskLevel = "low" | "medium" | "high";
 export interface RiskAdvice {
   level: RiskLevel;
   reason: string;
+  history?: string | null;
+  context?: string | null;
 }
 
 // Rust calls this `Request`; the frontend renames it because `Request` is
