@@ -23,24 +23,36 @@ export function EnrollmentView({
   const [code, setCode] = useState("");
   const [notificationSound, setNotificationSound] = useState("default");
 
-  const enrollmentDraft = {
+  const enrollmentDraft: EnrollParams = {
     base_url: baseUrl,
     device_name: deviceName,
     code,
+    notification_sound: notificationSound,
   };
 
-  async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
+  function fillFromEnrollmentLink(text: string): void {
+    const link = text.trim();
+    if (!link) {
+      setLinkError("");
+      return;
+    }
+    const parsed = parseEnrollmentLink(link);
+    if (!parsed) {
+      setLinkError("Use a Nod enrollment link with a valid server and eight-character code.");
+      return;
+    }
+    setBaseUrl(parsed.base_url);
+    setCode(parsed.code);
+    setLinkError("");
+  }
+
+  async function submitEnrollment(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     if (busy) return;
     setBusy(true);
     try {
-      if (
-        await onEnroll({
-          ...enrollmentDraft,
-          notification_sound: notificationSound,
-        })
-      )
-        onCancel?.();
+      const enrolled = await onEnroll(enrollmentDraft);
+      if (enrolled) onCancel?.();
     } finally {
       setBusy(false);
     }
@@ -50,7 +62,7 @@ export function EnrollmentView({
     <main className="enrollment">
       <form
         className="enrollmentPanel"
-        onSubmit={(event) => void submit(event)}
+        onSubmit={(event) => void submitEnrollment(event)}
       >
         <div className="enrollmentHeader">
           <img src={nodIcon} alt="" />
@@ -65,20 +77,7 @@ export function EnrollmentView({
           Enrollment link (optional)
           <input
             placeholder="nod://enroll?server=…&code=…"
-            onChange={(event) => {
-              const value = event.currentTarget.value.trim();
-              const parsed = parseEnrollmentLink(value);
-              if (parsed) {
-                setBaseUrl(parsed.base_url);
-                setCode(parsed.code);
-                setLinkError("");
-              } else
-                setLinkError(
-                  value
-                    ? "Use a Nod enrollment link with a valid server and eight-character code."
-                    : "",
-                );
-            }}
+            onChange={(event) => fillFromEnrollmentLink(event.currentTarget.value)}
           />
         </label>
         {linkError ? <p role="alert">{linkError}</p> : null}
