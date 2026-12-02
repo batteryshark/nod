@@ -2,12 +2,12 @@ use anyhow::{anyhow, Result};
 
 use crate::{
     api::{
-        display_name_for, normalize_base_url, profile_id_for, EnrollDeviceRequest,
+        display_name_for, normalize_base_url, profile_id_for, EnrollDeviceRequest, NodApi,
         SubmitOptionRequest,
     },
     models::{
-        ClientState, DevicePlatform, DeviceSigningKey, Request, RequestStatus, ServerProfile,
-        UserDevice,
+        ClientState, DevicePlatform, DeviceSigningKey, EnrollDeviceResponse, Request, RequestStatus,
+        ServerProfile, UserDevice,
     },
     signing::{asserted_request_digest, DeviceSigner, StoredSigningKey, REQUEST_CHANGED_ERROR},
 };
@@ -23,23 +23,9 @@ impl NodClientRuntime {
     pub async fn enroll(&mut self, params: EnrollParams) -> Result<ClientState> {
         let normalized_url = normalize_base_url(&params.base_url);
         let profile_id = profile_id_for(&normalized_url);
-        // Provision the device key from the active backend: a software key the
-        // store will persist, or a Secure Enclave key the host already holds.
         let (device_signing_key, software_key) = self.provision_device_signing_key(&profile_id)?;
-        let api = crate::api::NodApi::with_client(&normalized_url, None, self.http_client.clone())?;
-        let response = api
-            .enroll(EnrollDeviceRequest {
-                code: &params.code.trim().to_ascii_uppercase(),
-                device_name: params.device_name.trim(),
-                platform: params
-                    .platform
-                    .unwrap_or_else(DevicePlatform::current_desktop),
-                native_app_id: params.native_app_id.as_deref(),
-                push_provider: params.push_provider.as_deref(),
-                push_token: params.push_token.as_deref(),
-                signing_key: Some(&device_signing_key),
-                attestation: params.attestation.as_ref(),
-            })
+        let response = self
+            .redeem_enrollment_code(&normalized_url, &params, &device_signing_key)
             .await?;
         let profile = ServerProfile {
             id: profile_id.clone(),
@@ -47,30 +33,17 @@ impl NodClientRuntime {
             name: display_name_for(&normalized_url),
             base_url_string: normalized_url,
             device_name: params.device_name.trim().to_string(),
-            device_id: Some(response.device_id.clone()),
-            user_id: Some(response.user_id.clone()),
-            user_name: Some(response.user_name.clone()),
+            device_id: Some(response.device_id),
+            user_id: Some(response.user_id),
+            user_name: Some(response.user_name),
         };
-
-        {
-            let mut persisted = self.persisted.lock().await;
-            self.store
-                .save_token(&mut persisted, &profile_id, &response.token)
-                .await?;
-            // Only the software backend persists a private key; the Secure
-            // Enclave key stays in the host's hardware, never in the store.
-            if let Some(software_key) = &software_key {
-                self.store
-                    .save_signing_key(&mut persisted, &profile_id, software_key)
-                    .await?;
-            }
-            persisted.selected_server_id = Some(profile_id.clone());
-            persisted.notification_sound = params
-                .notification_sound
-                .unwrap_or_else(|| persisted.notification_sound.clone());
-            upsert_profile(&mut persisted.servers, profile.clone());
-            self.store.save(persisted.clone()).await?;
-        }
+        self.save_enrolled_profile(
+            &profile,
+            &response.token,
+            software_key.as_ref(),
+            params.notification_sound,
+        )
+        .await?;
 
         self.disconnect_sync().await;
         {
@@ -95,6 +68,54 @@ impl NodClientRuntime {
                 Ok(self.state().await)
             }
         }
+    }
+
+    async fn redeem_enrollment_code(
+        &self,
+        base_url: &str,
+        params: &EnrollParams,
+        signing_key: &DeviceSigningKey,
+    ) -> Result<EnrollDeviceResponse> {
+        NodApi::with_client(base_url, None, self.http_client.clone())?
+            .enroll(EnrollDeviceRequest {
+                code: &params.code.trim().to_ascii_uppercase(),
+                device_name: params.device_name.trim(),
+                platform: params
+                    .platform
+                    .clone()
+                    .unwrap_or_else(DevicePlatform::current_desktop),
+                native_app_id: params.native_app_id.as_deref(),
+                push_provider: params.push_provider.as_deref(),
+                push_token: params.push_token.as_deref(),
+                signing_key: Some(signing_key),
+                attestation: params.attestation.as_ref(),
+            })
+            .await
+    }
+
+    async fn save_enrolled_profile(
+        &self,
+        profile: &ServerProfile,
+        token: &str,
+        software_key: Option<&StoredSigningKey>,
+        notification_sound: Option<String>,
+    ) -> Result<()> {
+        let mut persisted = self.persisted.lock().await;
+        self.store
+            .save_token(&mut persisted, &profile.id, token)
+            .await?;
+        // A host-held private key never enters the store.
+        if let Some(key) = software_key {
+            self.store
+                .save_signing_key(&mut persisted, &profile.id, key)
+                .await?;
+        }
+        persisted.selected_server_id = Some(profile.id.clone());
+        if let Some(sound) = notification_sound {
+            persisted.notification_sound = sound;
+        }
+        upsert_profile(&mut persisted.servers, profile.clone());
+        self.store.save(persisted.clone()).await
     }
 
     pub async fn select_server(&mut self, server_id: String) -> Result<ClientState> {
