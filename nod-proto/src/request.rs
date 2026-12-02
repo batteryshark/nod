@@ -167,6 +167,10 @@ pub enum RiskLevel {
 pub struct RiskAdvice {
     pub level: RiskLevel,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
 }
 
 /// A Nod decision request as it appears on the wire. The server projects its

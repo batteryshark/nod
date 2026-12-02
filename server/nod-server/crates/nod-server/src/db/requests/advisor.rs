@@ -1,12 +1,17 @@
 use nod_proto::{CardField, CreateDecisionRequest, RiskAdvice, RiskLevel};
 use sqlx::SqliteConnection;
 
-use crate::error::ApiError;
+use crate::{
+    config::{AdvisorNote, Signal},
+    error::ApiError,
+};
 
 fn advice(level: RiskLevel, reason: &str) -> RiskAdvice {
     RiskAdvice {
         level,
         reason: reason.to_owned(),
+        history: None,
+        context: None,
     }
 }
 
@@ -24,6 +29,7 @@ pub(super) async fn assess(
     db: &mut SqliteConnection,
     request: &CreateDecisionRequest,
     issuer: Option<&str>,
+    note: Option<&AdvisorNote>,
 ) -> Result<RiskAdvice, ApiError> {
     use RiskLevel::{High, Low, Medium};
 
@@ -76,14 +82,41 @@ pub(super) async fn assess(
         }
         if matches!(scopes.as_slice(), ["view"] | ["control"]) {
             let other = if scopes == ["view"] { "control" } else { "view" };
-            if requested_other_guest_scope(db, issuer, fields, other).await? {
-                return Ok(advice(Medium, "If both this and a recent request from this caller were approved, the guest could be viewed and operated."));
-            }
-            return Ok(if scopes == ["view"] {
+            let mut review = if scopes == ["view"] {
                 advice(Low, "The requested scope is guest viewing only; screen contents may still be sensitive.")
             } else {
                 advice(Medium, "Approval would allow operations on the guest, including changes to its running state.")
-            });
+            };
+            if requested_other_guest_scope(db, issuer, fields, other).await? {
+                review.level = Medium;
+                review.history = Some("If both this and a recent request from this caller were approved, the guest could be viewed and operated.".into());
+            } else if let Some(note) = note.filter(|note| {
+                issuer == Some(note.issuer_token_id.as_str())
+                    && field(fields, "Project") == Some(note.project.as_str())
+            }) {
+                let (level, context) = match (note.signal, &review.level) {
+                    (Signal::Routine, Medium) => (
+                        Low,
+                        "Routine for this caller and project; lowered from medium to low.",
+                    ),
+                    (Signal::Routine, Low) => (
+                        Low,
+                        "Routine for this caller and project; already low, no change.",
+                    ),
+                    (Signal::Caution, Low) => (
+                        Medium,
+                        "Caution for this caller and project; raised from low to medium.",
+                    ),
+                    (Signal::Caution, Medium) => (
+                        High,
+                        "Caution for this caller and project; raised from medium to high.",
+                    ),
+                    (_, High) => return Ok(review),
+                };
+                review.level = level;
+                review.context = Some(context.into());
+            }
+            return Ok(review);
         }
     }
     Ok(advice(Medium, "Nod does not recognize a specific access scope here; check what approval would allow."))

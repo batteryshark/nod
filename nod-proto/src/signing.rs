@@ -590,6 +590,8 @@ mod tests {
             risk_advice: Some(crate::RiskAdvice {
                 level: crate::RiskLevel::Medium,
                 reason: "Display only".into(),
+                history: Some("Prior request".into()),
+                context: Some("Operator context".into()),
             }),
         }
     }
