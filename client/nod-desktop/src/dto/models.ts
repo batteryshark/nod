@@ -158,10 +158,18 @@ export interface UserDecision {
   decision: Decision;
 }
 
+export type RiskLevel = "low" | "medium" | "high";
+
+export interface RiskAdvice {
+  level: RiskLevel;
+  reason: string;
+}
+
 // Rust calls this `Request`; the frontend renames it because `Request` is
 // already the Fetch API's global type — importing the wire name shadows it
 // and invites silent type confusion in browser code.
 export interface NodRequest {
+  risk_advice?: RiskAdvice | null;
   answer_field?: AnswerField | null;
   id: string;
   request_id: string;

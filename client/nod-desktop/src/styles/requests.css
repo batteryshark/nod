@@ -135,6 +135,27 @@
   margin-bottom: 18px;
 }
 
+.riskAdvice {
+  border-left: 4px solid #65746c;
+  background: #e9ede7;
+  padding: 8px 12px;
+  margin: 12px 0;
+}
+
+.riskAdvice strong {
+  display: block;
+}
+
+.riskAdvice.medium {
+  border-color: #956309;
+  background: #f6ead0;
+}
+
+.riskAdvice.high {
+  border-color: #ab3928;
+  background: #fae4dc;
+}
+
 .pill {
   border-radius: 999px;
   display: inline-flex;

@@ -96,6 +96,12 @@ export function RequestDetail({
       <header>
         <span className={`pill ${request.status}`}>{request.status}</span>
         <h2>{request.title}</h2>
+        {request.risk_advice && (
+          <aside className={`riskAdvice ${request.risk_advice.level}`} aria-label="Nod risk advisor">
+            <strong>Nod advisor · {request.risk_advice.level} risk</strong>
+            {request.risk_advice.reason}
+          </aside>
+        )}
         <p>{request.summary}</p>
         <small>
           Channel: {request.channel_id} ·{" "}
