@@ -124,30 +124,37 @@ impl StateReducer {
         self.state.channels = channels;
         self.ensure_selected_channel();
 
-        let mut snapshot: BTreeMap<_, _> = requests
-            .into_iter()
-            .map(|request| (request.id.clone(), request))
-            .collect();
-        // A submission or live event may finish while HTTP is in flight. Keep
-        // those later mutations instead of letting an older snapshot undo them.
-        for (id, request) in &self.requests_by_id {
-            let changed_during_fetch =
-                self.request_revisions.get(id).copied().unwrap_or(0) > started_at_revision;
-            let snapshot_is_newer = snapshot
-                .get(id)
-                .is_some_and(|current| request_is_stale(request, current));
-            if changed_during_fetch && !snapshot_is_newer {
-                snapshot.insert(id.clone(), request.clone());
-            }
-        }
-        self.requests_by_id = snapshot;
-        self.request_revisions
-            .retain(|id, _| self.requests_by_id.contains_key(id));
+        self.merge_request_snapshot(requests, started_at_revision);
         let notification_candidates = self.rebuild_pending_from_snapshot();
         self.update_visible_requests();
         self.state.last_error = None;
         self.state.last_synced_at = Some(chrono::Utc::now().to_rfc3339());
         notification_candidates
+    }
+
+    fn merge_request_snapshot(&mut self, requests: Vec<Request>, started_at_revision: u64) {
+        let mut snapshot: BTreeMap<_, _> = requests
+            .into_iter()
+            .map(|request| (request.id.clone(), request))
+            .collect();
+
+        // The snapshot replaces the pre-fetch inbox. Only updates accepted
+        // during the fetch can compete with the server's copy.
+        for (id, local) in std::mem::take(&mut self.requests_by_id) {
+            if self.request_revisions.get(&id).copied().unwrap_or(0) <= started_at_revision {
+                continue;
+            }
+            if snapshot
+                .get(&id)
+                .is_some_and(|fetched| request_supersedes(fetched, &local))
+            {
+                continue;
+            }
+            snapshot.insert(id, local);
+        }
+        self.requests_by_id = snapshot;
+        self.request_revisions
+            .retain(|id, _| self.requests_by_id.contains_key(id));
     }
 
     pub fn apply_sync_envelope(&mut self, envelope: SyncEnvelope) -> Vec<Request> {
@@ -176,7 +183,7 @@ impl StateReducer {
         if self
             .requests_by_id
             .get(&request.id)
-            .is_some_and(|existing| request_is_stale(&request, existing))
+            .is_some_and(|existing| request_supersedes(existing, &request))
         {
             return false;
         }
@@ -383,11 +390,11 @@ impl StateReducer {
     }
 }
 
-fn request_is_stale(candidate: &Request, current: &Request) -> bool {
-    current.updated_at > candidate.updated_at
-        || (current.updated_at == candidate.updated_at
-            && current.status != RequestStatus::Pending
-            && candidate.status == RequestStatus::Pending)
+fn request_supersedes(candidate: &Request, other: &Request) -> bool {
+    candidate.updated_at > other.updated_at
+        || (candidate.updated_at == other.updated_at
+            && candidate.status != RequestStatus::Pending
+            && other.status == RequestStatus::Pending)
 }
 
 fn increment_pending_count(counts: &mut BTreeMap<String, usize>, channel_id: &str) {
