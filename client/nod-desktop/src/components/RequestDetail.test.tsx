@@ -73,7 +73,7 @@ it("discloses the high-risk basis without recording a decision", () => {
   const request = pendingRequest([approve, reject]);
   const props = { onOption: vi.fn(), onOpenUrl: vi.fn() };
   const view = render(<RequestDetail request={request} {...props} />);
-  expect(screen.queryByText("Why this level?")).toBeNull();
+  expect(screen.queryByText("Risk review")).toBeNull();
 
   const advice = {
     level: "high" as const,
@@ -82,7 +82,7 @@ it("discloses the high-risk basis without recording a decision", () => {
     context: "Operator caution applies.",
   };
   view.rerender(<RequestDetail request={{ ...request, risk_advice: advice }} {...props} />);
-  const summary = screen.getByText("Why this level?");
+  const summary = screen.getByText("Risk review");
   expect(screen.getByText("High risk")).toBeVisible();
   expect(screen.getByText(advice.reason)).toBeVisible();
   expect(screen.getByText(advice.history)).toBeVisible();

@@ -13,7 +13,7 @@ export function RiskAssessment({ advice }: { advice: RiskAdvice }) {
           </svg>
           {advice.level[0].toUpperCase() + advice.level.slice(1)} risk
         </strong>
-        <span>Why this level?</span>
+        <span>Risk review</span>
         <ChevronDown size={16} aria-hidden="true" />
       </summary>
       <dl>
