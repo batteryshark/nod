@@ -136,54 +136,82 @@
 }
 
 .riskAdvice {
-  margin: 8px 0;
+  --risk-ink: #35594d;
+  --risk-paper: #eef4ee;
+  background: var(--risk-paper);
+  border-inline-start: 3px solid var(--risk-ink);
+  border-radius: 0 8px 8px 0;
+  color: #27332d;
+  margin: 14px 0;
+}
+
+.riskAdvice.medium {
+  --risk-ink: #76510b;
+  --risk-paper: #faf1db;
+}
+
+.riskAdvice.high {
+  --risk-ink: #8d3528;
+  --risk-paper: #f9eae4;
 }
 
 .riskAdvice summary {
+  align-items: center;
   cursor: pointer;
+  display: flex;
+  flex-wrap: wrap;
   font-size: 14px;
-  font-weight: 700;
-  padding: 6px 0;
-  width: fit-content;
+  gap: 5px;
+  list-style: none;
+  min-height: 44px;
+  padding: 9px 12px;
 }
 
-.riskAdvice strong {
-  background: #e9ede7;
-  border-radius: 999px;
-  display: inline-block;
-  font-size: 12px;
-  margin-left: 4px;
-  padding: 3px 9px;
+.riskAdvice summary::-webkit-details-marker {
+  display: none;
 }
 
-.riskAdvice .medium {
-  background: #f6ead0;
+.riskAdvice[open] summary > svg {
+  transform: rotate(180deg);
 }
 
-.riskAdvice .high {
-  background: #fae4dc;
-  color: #8a240f;
+.riskLevel {
+  align-items: center;
+  color: var(--risk-ink);
+  display: flex;
+  font-size: 16px;
+  gap: 8px;
+  margin-right: auto;
+  padding-right: 8px;
 }
 
-.riskAdvice summary span {
-  color: #8a240f;
-  font-size: 13px;
-  margin-left: 6px;
+.riskLevel rect {
+  fill: currentColor;
+  stroke: currentColor;
+}
+
+.riskAdvice.low rect:not(:first-child),
+.riskAdvice.medium rect:last-child {
+  fill: none;
 }
 
 .riskAdvice dl {
-  border-left: 2px solid #ddd7cc;
+  border-top: 1px solid #0002;
   display: block;
-  margin: 4px 0 12px;
+  font-size: 15px;
+  line-height: 1.45;
+  margin: 0 12px;
   overflow-wrap: anywhere;
-  padding-left: 12px;
+  padding: 0 0 12px;
 }
 
 .riskAdvice dt {
-  color: #5a675f;
-  font-size: 13px;
-  font-weight: 700;
-  margin: 8px 0 2px;
+  color: var(--risk-ink);
+  font-size: 11px;
+  font-weight: 750;
+  letter-spacing: .06em;
+  margin: 10px 0 3px;
+  text-transform: uppercase;
 }
 
 .pill {
@@ -205,6 +233,13 @@
 .detail p {
   color: #64746c;
   margin: 0;
+}
+
+.detailLabel {
+  color: #506058;
+  display: block;
+  font-size: 13px;
+  margin-bottom: 3px;
 }
 
 .requestImage {

@@ -73,7 +73,7 @@ it("discloses the high-risk basis without recording a decision", () => {
   const request = pendingRequest([approve, reject]);
   const props = { onOption: vi.fn(), onOpenUrl: vi.fn() };
   const view = render(<RequestDetail request={request} {...props} />);
-  expect(screen.queryByText("Risk review")).toBeNull();
+  expect(screen.queryByText("Why this level?")).toBeNull();
 
   const advice = {
     level: "high" as const,
@@ -82,14 +82,13 @@ it("discloses the high-risk basis without recording a decision", () => {
     context: "Operator caution applies.",
   };
   view.rerender(<RequestDetail request={{ ...request, risk_advice: advice }} {...props} />);
-  const summary = screen.getByText("Risk review");
-  expect(summary).toHaveTextContent("High risk");
-  expect(screen.getByText("Check the basis")).toBeVisible();
-  expect(screen.getByText(advice.reason)).not.toBeVisible();
-  fireEvent.click(summary);
+  const summary = screen.getByText("Why this level?");
+  expect(screen.getByText("High risk")).toBeVisible();
   expect(screen.getByText(advice.reason)).toBeVisible();
   expect(screen.getByText(advice.history)).toBeVisible();
   expect(screen.getByText(advice.context)).toBeVisible();
+  fireEvent.click(summary);
+  expect(screen.getByText(advice.reason)).not.toBeVisible();
   expect(props.onOption).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
 });

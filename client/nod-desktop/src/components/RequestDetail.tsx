@@ -1,15 +1,10 @@
 import { Check, Copy, ExternalLink, X } from "lucide-react";
 import { memo, useRef, useState } from "react";
 import { RequestImage } from "./RequestImage";
+import { RiskAssessment } from "./RiskAssessment";
 import Markdown from "react-markdown";
 import { submittableOptions, isValueUnsupported, receiptValue, VALUE_UNSUPPORTED_INSTRUCTION, optionRequiresText, safeWebUrl } from "../domain";
-import type { NodRequest, RequestOption, RiskLevel } from "../types";
-
-const riskLabels: Record<RiskLevel, string> = {
-  low: "Low risk",
-  medium: "Medium risk",
-  high: "High risk",
-};
+import type { NodRequest, RequestOption } from "../types";
 
 interface RequestDetailProps {
   request?: NodRequest;
@@ -103,31 +98,8 @@ export function RequestDetail({
       <header>
         <span className={`pill ${request.status}`}>{request.status}</span>
         <h2>{request.title}</h2>
-        {advice && (
-          <details key={key} className="riskAdvice">
-            <summary>
-              Risk review <strong className={advice.level}>{riskLabels[advice.level]}</strong>
-              {advice.level === "high" && <span> Check the basis</span>}
-            </summary>
-            <dl>
-              <dt>Basis</dt>
-              <dd>{advice.reason}</dd>
-              {advice.history && (
-                <>
-                  <dt>Caller history</dt>
-                  <dd>{advice.history}</dd>
-                </>
-              )}
-              {advice.context && (
-                <>
-                  <dt>Operator context</dt>
-                  <dd>{advice.context}</dd>
-                </>
-              )}
-            </dl>
-          </details>
-        )}
         <p>{request.summary}</p>
+        {advice && <RiskAssessment key={key} advice={advice} />}
         <small>
           Channel: {request.channel_id} ·{" "}
           {request.decision_resolution === "per_user"
@@ -157,7 +129,10 @@ export function RequestDetail({
         </div>
       ) : null}
       {request.body_markdown ? (
-        <RequestMarkdown body={request.body_markdown} onOpenUrl={onOpenUrl} />
+        <div className="markdown">
+          {advice && <strong className="detailLabel">From the requester</strong>}
+          <RequestMarkdown body={request.body_markdown} onOpenUrl={onOpenUrl} />
+        </div>
       ) : null}
       <dl>
         {request.fields.map((field, index) => (
@@ -183,6 +158,7 @@ export function RequestDetail({
       </div>
       {request.status === "pending" ? (
         <div className="options">
+          {advice && actions.length > 0 && <strong className="detailLabel">Your answer</strong>}
           {isValueUnsupported(request) ? <p role="note">{VALUE_UNSUPPORTED_INSTRUCTION}</p> : null}
           <div className="optionButtons">
             {options.map((option) => {
@@ -272,32 +248,30 @@ const RequestMarkdown = memo(function RequestMarkdown({
   onOpenUrl: RequestDetailProps["onOpenUrl"];
 }): JSX.Element {
   return (
-    <div className="markdown">
-      <Markdown
-        skipHtml
-        urlTransform={(url) => safeWebUrl(url) ?? ""}
-        components={{
-          a: ({ href, children }) =>
-            href ? (
-              <button
-                type="button"
-                className="textLink"
-                title={href}
-                onClick={() => void onOpenUrl(href)}
-              >
-                {children}
-                <small>{href}</small>
-              </button>
-            ) : (
-              <span>{children}</span>
-            ),
-          img: ({ alt }) => (
-            <span className="muted">[Image: {alt || "attachment"}]</span>
+    <Markdown
+      skipHtml
+      urlTransform={(url) => safeWebUrl(url) ?? ""}
+      components={{
+        a: ({ href, children }) =>
+          href ? (
+            <button
+              type="button"
+              className="textLink"
+              title={href}
+              onClick={() => void onOpenUrl(href)}
+            >
+              {children}
+              <small>{href}</small>
+            </button>
+          ) : (
+            <span>{children}</span>
           ),
-        }}
-      >
-        {body}
-      </Markdown>
-    </div>
+        img: ({ alt }) => (
+          <span className="muted">[Image: {alt || "attachment"}]</span>
+        ),
+      }}
+    >
+      {body}
+    </Markdown>
   );
 });
