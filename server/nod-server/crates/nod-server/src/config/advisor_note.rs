@@ -43,23 +43,28 @@ impl AdvisorNote {
         }
         let mut notes = Vec::new();
         for (index, entry) in entries.into_iter().enumerate() {
-            if uuid::Uuid::parse_str(&entry.issuer_token_id).is_err()
-                || entry
-                    .project
-                    .as_deref()
-                    .is_some_and(|p| p.is_empty() || p.trim() != p)
+            let issuer_token_id = uuid::Uuid::parse_str(&entry.issuer_token_id).map_err(|_| {
+                anyhow::anyhow!(
+                    "invalid issuer token ID at entry {} in advisor-note.json",
+                    index + 1
+                )
+            })?;
+            if entry
+                .project
+                .as_deref()
+                .is_some_and(|p| p.is_empty() || p.trim() != p)
                 || !matches!(entry.capability.as_deref(), None | Some("view" | "control"))
                 || entry.note.trim().is_empty()
                 || entry.note.chars().count() > 160
             {
                 bail!(
-                    "invalid issuer token ID, scope or note at entry {} in advisor-note.json",
+                    "invalid scope or note at entry {} in advisor-note.json",
                     index + 1
                 );
             }
             // Keep the private prose out of request processing, logs and card storage.
             notes.push(Self {
-                issuer_token_id: entry.issuer_token_id,
+                issuer_token_id: issuer_token_id.to_string(),
                 project: entry.project,
                 capability: entry.capability,
                 signal: entry.signal,
