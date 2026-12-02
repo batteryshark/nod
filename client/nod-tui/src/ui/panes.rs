@@ -200,11 +200,21 @@ fn render_detail(frame: &mut Frame<'_>, area: Rect, app: &AppState) {
             Style::default().add_modifier(Modifier::BOLD),
         ));
         lines.push(Line::from(advice.reason.as_str()));
-        if let Some(history) = &advice.history {
-            lines.push(Line::from(format!("Caller history: {history}")));
-        }
-        if let Some(context) = &advice.context {
-            lines.push(Line::from(format!("Operator context: {context}")));
+        if let Some(subject) = domain::risk_detail_subject(request) {
+            let open = app.risk_details_open(request);
+            let verb = if open { "Hide" } else { "Review" };
+            lines.push(Line::styled(
+                format!("[i] {verb} {subject}"),
+                Style::default().add_modifier(Modifier::BOLD),
+            ));
+            if open {
+                if let Some(history) = &advice.history {
+                    lines.push(Line::from(format!("Compare requests: {history}")));
+                }
+                if let Some(context) = &advice.context {
+                    lines.push(Line::from(format!("Weigh the operator note: {context}")));
+                }
+            }
         }
         lines.push(Line::from(""));
     }

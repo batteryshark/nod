@@ -6,6 +6,16 @@ pub fn total_pending_count(state: &ClientState) -> usize {
     state.pending_counts_by_channel.values().sum()
 }
 
+pub fn risk_detail_subject(request: &Request) -> Option<&'static str> {
+    let advice = request.risk_advice.as_ref()?;
+    match (advice.history.is_some(), advice.context.is_some()) {
+        (true, true) => Some("caller history and operator note"),
+        (true, false) => Some("caller history"),
+        (false, true) => Some("operator note"),
+        (false, false) => None,
+    }
+}
+
 pub fn pending_count_for(channel: &Channel, state: &ClientState) -> usize {
     state
         .pending_counts_by_channel

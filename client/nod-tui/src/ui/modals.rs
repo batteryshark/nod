@@ -260,6 +260,7 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect) {
         Line::from("j/k or arrows move"),
         Line::from("Tab changes focus"),
         Line::from("Enter opens detail or submits form"),
+        Line::from("i shows or hides risk review details"),
         Line::from("a approve, r reject, d dismiss, n notes, o all actions"),
         Line::from("PgUp/PgDn scroll; Home/End in detail; 0 all channels"),
         Line::from("e enroll another server; H history, ] older"),

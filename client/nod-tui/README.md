@@ -30,6 +30,7 @@ the local core config file instead.
 - `j`/`k` or arrows: move through the focused pane.
 - `Tab`: cycle focus between servers, channels, requests, and detail.
 - `Enter`: open the selected request detail or submit the active form.
+- `i`: show or hide caller history and operator notes in the risk review.
 - `a`: approve the selected request when an approve option exists (a
   with-text approve option opens the note editor).
 - `r`: reject the selected request when a reject option exists (same

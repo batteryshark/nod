@@ -100,6 +100,7 @@ pub(crate) struct AppState {
     alerts: AlertState,
     should_quit: bool,
     detail_scroll: Cell<u16>,
+    expanded_risk_id: Option<String>,
     history_requests: Vec<Request>,
     history_next_cursor: Option<String>,
     history_selected_id: Option<String>,
@@ -128,6 +129,7 @@ impl AppState {
             alerts: AlertState::new(),
             should_quit: false,
             detail_scroll: Cell::new(0),
+            expanded_risk_id: None,
             history_requests: Vec::new(),
             history_next_cursor: None,
             history_selected_id: None,
@@ -159,6 +161,10 @@ impl AppState {
         let scroll = self.detail_scroll.get().min(maximum);
         self.detail_scroll.set(scroll);
         scroll
+    }
+
+    pub(crate) fn risk_details_open(&self, request: &Request) -> bool {
+        self.expanded_risk_id.as_deref() == Some(request.id.as_str())
     }
 
     pub(crate) fn status(&self) -> &str {
@@ -372,11 +378,13 @@ impl AppState {
             self.history_next_cursor = None;
             self.history_selected_id = None;
             self.history_loaded = false;
+            self.expanded_risk_id = None;
         }
         if self.client_state.selected_request_id != state.selected_request_id
             || self.client_state.selected_server_id != state.selected_server_id
         {
             self.detail_scroll.set(0);
+            self.expanded_risk_id = None;
         }
         self.client_state = state;
         self.devices = self.client_state.devices.clone();
@@ -449,6 +457,14 @@ impl AppState {
                 Vec::new()
             }
             KeyCode::Char('R') => vec![RuntimeCommand::Refresh],
+            KeyCode::Char('i') if key.modifiers.is_empty() && key.kind == KeyEventKind::Press => {
+                if let Some(request) = self.selected_request() {
+                    let open = domain::risk_detail_subject(request).is_some()
+                        && !self.risk_details_open(request);
+                    self.expanded_risk_id = open.then(|| request.id.clone());
+                }
+                Vec::new()
+            }
             KeyCode::Char('H') => vec![self.history_command(None)],
             KeyCode::Char(']') => self
                 .history_next_cursor
@@ -750,6 +766,9 @@ impl AppState {
         };
 
         if self.history_loaded {
+            if current != Some(next_id.as_str()) {
+                self.expanded_risk_id = None;
+            }
             self.history_selected_id = Some(next_id);
             self.detail_scroll.set(0);
             return Vec::new();
