@@ -3,7 +3,11 @@ use std::time::Duration;
 use nod_apns_relay::error::DeliveryFailure;
 use tokio::task::JoinSet;
 
-use crate::{db, models::RequestStatus, state::AppState};
+use crate::{
+    db,
+    models::{DecisionRequest, Device, RequestStatus},
+    state::AppState,
+};
 use db::push_deliveries::MAX_ATTEMPTS;
 use db::push_deliveries::{self, PushJob, PushProgress};
 
@@ -58,7 +62,8 @@ async fn deliver_bounded(state: &AppState, job: PushJob, timeout: Duration) {
     }
 }
 
-async fn progress(state: &AppState, update: PushProgress<'_>) {
+async fn record_status(state: &AppState, job: &PushJob, status: &str, error: Option<&str>) {
+    let update = PushProgress { job, status, error };
     if let Err(error) = push_deliveries::update_push(&state.pool, update).await {
         tracing::error!(%error, "failed to record push delivery status");
     }
@@ -86,13 +91,11 @@ async fn deliver_inner(state: &AppState, mut job: PushJob, #[cfg(test)] fail_pre
         let (device, request) = match result {
             Ok(Some(target)) => target,
             Ok(None) => {
-                progress(
+                record_status(
                     state,
-                    PushProgress {
-                        job: &job,
-                        status: "skipped",
-                        error: Some("request handled, alerts muted/snoozed, device revoked, or push route unavailable"),
-                    },
+                    &job,
+                    "skipped",
+                    Some("request handled, alerts muted/snoozed, device revoked, or push route unavailable"),
                 )
                 .await;
                 return;
@@ -107,91 +110,78 @@ async fn deliver_inner(state: &AppState, mut job: PushJob, #[cfg(test)] fail_pre
             tracing::error!(%error, "push attempt not recorded; refusing to send");
             return;
         }
-        let sent = tokio::time::timeout(
-            Duration::from_secs(15),
-            state.push.push_request(&device, &request),
-        )
-        .await;
-        let error = match sent {
-            Ok(Ok(())) => {
-                progress(
-                    state,
-                    PushProgress {
-                        job: &job,
-                        status: "accepted",
-                        error: None,
-                    },
-                )
-                .await;
+        let error = match send_to_provider(state, &device, &request).await {
+            Ok(()) => {
+                record_status(state, &job, "accepted", None).await;
                 return;
             }
-            Ok(Err(error)) => error,
-            Err(_) => DeliveryFailure {
-                message: "push delivery timed out".to_string(),
-                retryable: true,
-                invalid_token: false,
-            }
-            .into(),
+            Err(error) => error,
         };
-        let failure = error.downcast_ref::<DeliveryFailure>();
-        let retryable = failure.map(|error| error.retryable).unwrap_or_else(|| {
-            error.downcast_ref::<reqwest::Error>().is_some_and(|error| {
-                error.is_timeout() || error.is_connect() || error.is_request() || error.is_body()
-            })
-        });
-        if failure.is_some_and(|error| error.invalid_token) {
-            match push_deliveries::clear_invalid_push_token(
-                &state.pool,
-                &job,
-                device.push_token.as_deref(),
-            )
-            .await
-            {
-                Ok(true) => {
-                    let _ = state.sync.send(crate::sync::targeted_envelope(
-                        "device_push_updated",
-                        serde_json::json!({"device_id":device.id}),
-                        vec![device.user_id.clone()],
-                    ));
-                }
-                Ok(false) => {}
-                Err(error) => tracing::error!(%error, "failed to clear rejected push token"),
-            }
+        if error
+            .downcast_ref::<DeliveryFailure>()
+            .is_some_and(|failure| failure.invalid_token)
+        {
+            clear_rejected_token(state, &job, &device).await;
         }
         let message: String = error.to_string().chars().take(240).collect();
-        let will_retry = retryable && job.attempts < MAX_ATTEMPTS;
-        progress(
-            state,
-            PushProgress {
-                job: &job,
-                status: if will_retry { "sending" } else { "failed" },
-                error: Some(&message),
-            },
-        )
-        .await;
-        if !will_retry {
+        if !retryable_failure(&error) || job.attempts >= MAX_ATTEMPTS {
+            record_status(state, &job, "failed", Some(&message)).await;
             return;
         }
+        record_status(state, &job, "sending", Some(&message)).await;
         // Keep the worker slot during backoff so retries cannot cause an
         // unbounded task fanout when Apple's service is unavailable.
         tokio::time::sleep(Duration::from_secs(job.attempts as u64)).await;
     }
-    progress(
-        state,
-        PushProgress {
-            job: &job,
-            status: "failed",
-            error: Some("delivery attempt limit reached"),
-        },
+    record_status(state, &job, "failed", Some("delivery attempt limit reached")).await;
+}
+
+async fn send_to_provider(
+    state: &AppState,
+    device: &Device,
+    request: &DecisionRequest,
+) -> anyhow::Result<()> {
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        state.push.push_request(device, request),
     )
-    .await;
+    .await
+    .map_err(|_| DeliveryFailure {
+        message: "push delivery timed out".to_string(),
+        retryable: true,
+        invalid_token: false,
+    })?
+}
+
+fn retryable_failure(error: &anyhow::Error) -> bool {
+    if let Some(failure) = error.downcast_ref::<DeliveryFailure>() {
+        return failure.retryable;
+    }
+    error.downcast_ref::<reqwest::Error>().is_some_and(|e| {
+        e.is_timeout() || e.is_connect() || e.is_request() || e.is_body()
+    })
+}
+
+async fn clear_rejected_token(state: &AppState, job: &PushJob, device: &Device) {
+    match push_deliveries::clear_invalid_push_token(&state.pool, job, device.push_token.as_deref())
+        .await
+    {
+        Ok(true) => {
+            let _ = state.sync.send(crate::sync::targeted_envelope(
+                "device_push_updated",
+                serde_json::json!({"device_id":device.id}),
+                vec![device.user_id.clone()],
+            ));
+        }
+        Ok(false) => {}
+        Err(error) => tracing::error!(%error, "failed to clear rejected push token"),
+    }
 }
 
 async fn prepare_delivery(
     state: &AppState,
     job: &PushJob,
-) -> Result<Option<(crate::models::Device, crate::models::DecisionRequest)>, crate::error::ApiError>
-{
+) -> Result<Option<(Device, DecisionRequest)>, crate::error::ApiError> {
     let device = match db::get_device(&state.pool, &job.device_id).await {
         Ok(device) => device,
         Err(crate::error::ApiError::NotFound) => return Ok(None),
