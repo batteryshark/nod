@@ -1,5 +1,5 @@
 import { Check, Copy, ExternalLink, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { memo, useRef, useState } from "react";
 import { RequestImage } from "./RequestImage";
 import Markdown from "react-markdown";
 import { submittableOptions, isValueUnsupported, receiptValue, VALUE_UNSUPPORTED_INSTRUCTION, optionRequiresText, safeWebUrl } from "../domain";
@@ -126,33 +126,7 @@ export function RequestDetail({
         </div>
       ) : null}
       {request.body_markdown ? (
-        <div className="markdown">
-          <Markdown
-            skipHtml
-            urlTransform={(url) => safeWebUrl(url) ?? ""}
-            components={{
-              a: ({ href, children }) =>
-                href ? (
-                  <button
-                    type="button"
-                    className="textLink"
-                    title={href}
-                    onClick={() => void onOpenUrl(href)}
-                  >
-                    {children}
-                    <small>{href}</small>
-                  </button>
-                ) : (
-                  <span>{children}</span>
-                ),
-              img: ({ alt }) => (
-                <span className="muted">[Image: {alt || "attachment"}]</span>
-              ),
-            }}
-          >
-            {request.body_markdown}
-          </Markdown>
-        </div>
+        <RequestMarkdown body={request.body_markdown} onOpenUrl={onOpenUrl} />
       ) : null}
       <dl>
         {request.fields.map((field, index) => (
@@ -257,3 +231,42 @@ export function RequestDetail({
     </section>
   );
 }
+
+// Editing decision notes does not change the Markdown or its link handler.
+const RequestMarkdown = memo(function RequestMarkdown({
+  body,
+  onOpenUrl,
+}: {
+  body: string;
+  onOpenUrl: RequestDetailProps["onOpenUrl"];
+}): JSX.Element {
+  return (
+    <div className="markdown">
+      <Markdown
+        skipHtml
+        urlTransform={(url) => safeWebUrl(url) ?? ""}
+        components={{
+          a: ({ href, children }) =>
+            href ? (
+              <button
+                type="button"
+                className="textLink"
+                title={href}
+                onClick={() => void onOpenUrl(href)}
+              >
+                {children}
+                <small>{href}</small>
+              </button>
+            ) : (
+              <span>{children}</span>
+            ),
+          img: ({ alt }) => (
+            <span className="muted">[Image: {alt || "attachment"}]</span>
+          ),
+        }}
+      >
+        {body}
+      </Markdown>
+    </div>
+  );
+});
