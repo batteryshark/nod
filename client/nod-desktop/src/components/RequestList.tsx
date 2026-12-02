@@ -46,6 +46,14 @@ export function RequestList({
     }
   }, [hasPending]);
 
+  function selectAdjacentRequest(direction: "ArrowDown" | "ArrowUp"): void {
+    const selected = ordered.findIndex((row) => row.id === selectedRequestId);
+    const adjacent = direction === "ArrowDown" ? selected + 1 : selected - 1;
+    const index = Math.max(0, Math.min(adjacent, ordered.length - 1));
+    const request = ordered[index];
+    if (request) void onSelect(request);
+  }
+
   function card(request: NodRequest): JSX.Element {
     return (
       <button
@@ -75,26 +83,13 @@ export function RequestList({
       aria-label="Requests"
       onKeyDown={(event) => {
         if (
-          !["ArrowDown", "ArrowUp"].includes(event.key) ||
+          (event.key !== "ArrowDown" && event.key !== "ArrowUp") ||
           !(event.target instanceof HTMLButtonElement) ||
           !event.target.classList.contains("requestCard")
         )
           return;
         event.preventDefault();
-        const index = ordered.findIndex(
-          (request) => request.id === selectedRequestId,
-        );
-        const next =
-          ordered[
-            Math.max(
-              0,
-              Math.min(
-                ordered.length - 1,
-                index + (event.key === "ArrowDown" ? 1 : -1),
-              ),
-            )
-          ];
-        if (next) void onSelect(next);
+        selectAdjacentRequest(event.key);
       }}
     >
       <div className="inboxFilters">
