@@ -189,6 +189,25 @@ fn render_detail(frame: &mut Frame<'_>, area: Rect, app: &AppState) {
         Line::from(request.summary.clone()),
         Line::from(""),
     ];
+    if let Some(advice) = &request.risk_advice {
+        let level = match advice.level {
+            nod_proto::RiskLevel::Low => "Low risk",
+            nod_proto::RiskLevel::Medium => "Medium risk",
+            nod_proto::RiskLevel::High => "High risk",
+        };
+        lines.push(Line::styled(
+            format!("Risk review · {level}"),
+            Style::default().add_modifier(Modifier::BOLD),
+        ));
+        lines.push(Line::from(advice.reason.as_str()));
+        if let Some(history) = &advice.history {
+            lines.push(Line::from(format!("Caller history: {history}")));
+        }
+        if let Some(context) = &advice.context {
+            lines.push(Line::from(format!("Operator context: {context}")));
+        }
+        lines.push(Line::from(""));
+    }
     if let Some(field) = request
         .answer_field
         .as_ref()
