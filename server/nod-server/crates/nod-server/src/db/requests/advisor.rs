@@ -39,11 +39,19 @@ pub(super) async fn assess(
         .unwrap_or("")
         .to_ascii_lowercase();
     let scopes: Vec<_> = caps.split(',').map(str::trim).collect();
-    if target == "host" && scopes.contains(&"execute") {
-        return Ok(advice(High, "Approval would allow commands to run as the host account, outside a sandbox."));
-    }
-    if target == "host" && scopes.contains(&"files") {
-        return Ok(advice(High, "Approval would allow files to be read and replaced as the host account."));
+    if target == "host" {
+        let execute = scopes.contains(&"execute");
+        if scopes.contains(&"files") {
+            let reason = if execute {
+                "Approval would let the caller run unsandboxed commands, read files and replace writable files as the host account, even outside the project."
+            } else {
+                "Approval would let the caller read files and replace writable files as the host account, even outside the project."
+            };
+            return Ok(advice(High, reason));
+        }
+        if execute {
+            return Ok(advice(High, "Approval would allow commands to run as the host account, outside a sandbox."));
+        }
     }
 
     // Look at each description separately: do not manufacture a phrase across
