@@ -143,12 +143,7 @@ impl StateReducer {
         self.requests_by_id = snapshot;
         self.request_revisions
             .retain(|id, _| self.requests_by_id.contains_key(id));
-        let pending_requests =
-            pending_requests(&self.requests_by_id.values().cloned().collect::<Vec<_>>());
-        self.state.pending_counts_by_channel = count_pending_by_channel(&pending_requests);
-        let notification_candidates = self.notification_candidates_after_refresh(&pending_requests);
-        self.remember_pending_requests(&pending_requests);
-
+        let notification_candidates = self.rebuild_pending_from_snapshot();
         self.update_visible_requests();
         self.state.last_error = None;
         self.state.last_synced_at = Some(chrono::Utc::now().to_rfc3339());
@@ -303,27 +298,27 @@ impl StateReducer {
         }
     }
 
-    fn notification_candidates_after_refresh(&self, pending_requests: &[Request]) -> Vec<Request> {
-        // The first refresh is a baseline snapshot. Only later refreshes should
-        // generate local notifications for newly observed pending requests.
-        if !self.has_loaded_pending_snapshot {
-            return Vec::new();
+    fn rebuild_pending_from_snapshot(&mut self) -> Vec<Request> {
+        let mut counts = BTreeMap::new();
+        let mut pending_channels = BTreeMap::new();
+        let mut candidates = Vec::new();
+        for (id, request) in &self.requests_by_id {
+            if request.status != RequestStatus::Pending {
+                continue;
+            }
+            increment_pending_count(&mut counts, &request.channel_id);
+            pending_channels.insert(id.clone(), request.channel_id.clone());
+            // The first snapshot sets the baseline without notifying.
+            if self.has_loaded_pending_snapshot
+                && !self.known_pending_request_channels.contains_key(id)
+            {
+                candidates.push(request.clone());
+            }
         }
-
-        pending_requests
-            .iter()
-            .filter(|request| {
-                !self
-                    .known_pending_request_channels
-                    .contains_key(&request.id)
-            })
-            .cloned()
-            .collect()
-    }
-
-    fn remember_pending_requests(&mut self, pending_requests: &[Request]) {
-        self.known_pending_request_channels = pending_request_channels(pending_requests);
+        self.state.pending_counts_by_channel = counts;
+        self.known_pending_request_channels = pending_channels;
         self.has_loaded_pending_snapshot = true;
+        candidates
     }
 
     fn previous_pending_channel(&self, request: &Request) -> Option<&str> {
@@ -393,29 +388,6 @@ fn request_is_stale(candidate: &Request, current: &Request) -> bool {
         || (current.updated_at == candidate.updated_at
             && current.status != RequestStatus::Pending
             && candidate.status == RequestStatus::Pending)
-}
-
-fn pending_requests(requests: &[Request]) -> Vec<Request> {
-    requests
-        .iter()
-        .filter(|request| request.status == RequestStatus::Pending)
-        .cloned()
-        .collect()
-}
-
-fn count_pending_by_channel(requests: &[Request]) -> BTreeMap<String, usize> {
-    let mut counts = BTreeMap::new();
-    for request in requests {
-        increment_pending_count(&mut counts, &request.channel_id);
-    }
-    counts
-}
-
-fn pending_request_channels(requests: &[Request]) -> BTreeMap<String, String> {
-    requests
-        .iter()
-        .map(|request| (request.id.clone(), request.channel_id.clone()))
-        .collect()
 }
 
 fn increment_pending_count(counts: &mut BTreeMap<String, usize>, channel_id: &str) {
