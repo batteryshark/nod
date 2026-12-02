@@ -214,35 +214,37 @@ export function useDesktopClient(): DesktopClient {
   }
 
   async function submitRequestOption(
-    request: NodRequest,
+    displayedRequest: NodRequest,
     option: RequestOption,
     text?: string,
   ): Promise<boolean> {
     try {
       setError(null);
-      // Bind the decision to the copy on screen: the backend signs only a
-      // request whose digest matches this one.
-      const expectedRequestDigest = renderedRequestDigest(request);
-      if (!expectedRequestDigest) {
+      const displayedDigest = renderedRequestDigest(displayedRequest);
+      if (!displayedDigest) {
         setError(REQUEST_CHANGED_MESSAGE);
         return false;
       }
-      const revision = stateEvents.current;
+
+      const submittedServerId = state.selected_server_id;
+      const revisionAtSubmit = stateEvents.current;
       const updated = await submitScopedOption({
-        server_id: state.selected_server_id ?? "",
-        request_id: request.id,
+        server_id: submittedServerId ?? "",
+        request_id: displayedRequest.id,
         option_id: option.id,
-        expected_request_digest: expectedRequestDigest,
+        expected_request_digest: displayedDigest,
         text,
       });
-      if (stateEvents.current === revision)
-        setState((current) => ({
-          ...current,
-          requests:
-            current.selected_server_id === state.selected_server_id
-              ? replaceRequest(current.requests, updated)
-              : current.requests,
-        }));
+
+      // The answer succeeded, but a newer runtime state owns the list.
+      if (stateEvents.current !== revisionAtSubmit) return true;
+
+      setState((current) => {
+        const requests = current.selected_server_id === submittedServerId
+          ? replaceRequest(current.requests, updated)
+          : current.requests;
+        return { ...current, requests };
+      });
       return true;
     } catch (reason) {
       setError(String(reason));
