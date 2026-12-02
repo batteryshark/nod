@@ -240,46 +240,13 @@ impl NodClientRuntime {
         params: SubmitRequestOptionParams,
     ) -> Result<Request> {
         let profile = self.server_profile(&params.server_id).await?;
-        // The digest of the copy the UI rendered. The signature is bound to it;
-        // without it there is nothing to prove the user saw what gets signed.
-        let rendered_digest = params.expected_request_digest.trim().to_string();
-        if rendered_digest.is_empty() {
-            return Err(anyhow!(REQUEST_CHANGED_ERROR));
-        }
+        let option = option_with_rendered_digest(params)?;
         let api = self.api_for_profile(&profile).await?;
-        // The re-fetch decides only whether the request is still pending. It is
-        // never what gets signed.
-        let authoritative = api.get_request(&params.request_id).await?;
-        if authoritative.status != RequestStatus::Pending {
-            self.apply_targeted_request(&profile.id, authoritative)
-                .await;
-            return Err(anyhow!(
-                "This request has already been handled. Refresh to see its outcome."
-            ));
-        }
-        if asserted_request_digest(&authoritative) != Some(rendered_digest.as_str()) {
-            return Err(anyhow!(REQUEST_CHANGED_ERROR));
-        }
-        // Sign the locally held copy (the one the UI rendered) when the request
-        // belongs to the selected server. Otherwise the fetched copy is the only
-        // one available; the rendered digest still binds it to what was shown.
-        let rendered = self
-            .rendered_request(&profile.id, &params.request_id)
-            .await
-            .unwrap_or(authoritative);
-        let option = SubmitOptionParams {
-            answer_value: params.answer_value,
-            expected_request_digest: rendered_digest,
-            request_id: params.request_id,
-            option_id: params.option_id,
-            text: params
-                .text
-                .as_deref()
-                .and_then(trimmed_text)
-                .map(str::to_string),
-        };
+        let request_to_sign = self
+            .pending_request_for_signature(&api, &profile.id, &option)
+            .await?;
         let signature = self
-            .decision_signature(&profile, &rendered, &option)
+            .decision_signature(&profile, &request_to_sign, &option)
             .await?;
         let result = api
             .submit_option(SubmitOptionRequest {
@@ -307,12 +274,32 @@ impl NodClientRuntime {
         }
     }
 
-    async fn rendered_request(&self, server_id: &str, request_id: &str) -> Option<Request> {
-        let reducer = self.reducer.lock().await;
-        if reducer.state.selected_server_id.as_deref() != Some(server_id) {
-            return None;
+    async fn pending_request_for_signature(
+        &self,
+        api: &NodApi,
+        server_id: &str,
+        option: &SubmitOptionParams,
+    ) -> Result<Request> {
+        let fetched = api.get_request(&option.request_id).await?;
+        if fetched.status != RequestStatus::Pending {
+            self.apply_targeted_request(server_id, fetched).await;
+            return Err(anyhow!(
+                "This request has already been handled. Refresh to see its outcome."
+            ));
         }
-        reducer.request(request_id).cloned()
+        if asserted_request_digest(&fetched) != Some(option.expected_request_digest.as_str()) {
+            return Err(anyhow!(REQUEST_CHANGED_ERROR));
+        }
+
+        // Only the selected server owns the cached cards. With no local card,
+        // the signer must verify the fetched copy against the same screen digest.
+        let reducer = self.reducer.lock().await;
+        if reducer.state.selected_server_id.as_deref() == Some(server_id) {
+            if let Some(local) = reducer.request(&option.request_id) {
+                return Ok(local.clone());
+            }
+        }
+        Ok(fetched)
     }
 
     async fn apply_targeted_request(&self, server_id: &str, request: Request) {
@@ -548,11 +535,21 @@ fn upsert_profile(profiles: &mut Vec<ServerProfile>, profile: ServerProfile) {
     }
 }
 
-fn trimmed_text(text: &str) -> Option<&str> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed)
+fn option_with_rendered_digest(params: SubmitRequestOptionParams) -> Result<SubmitOptionParams> {
+    let digest = params.expected_request_digest.trim();
+    if digest.is_empty() {
+        return Err(anyhow!(REQUEST_CHANGED_ERROR));
     }
+    Ok(SubmitOptionParams {
+        answer_value: params.answer_value,
+        expected_request_digest: digest.to_owned(),
+        request_id: params.request_id,
+        option_id: params.option_id,
+        text: params
+            .text
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned),
+    })
 }
