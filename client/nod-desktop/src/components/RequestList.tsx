@@ -1,6 +1,6 @@
 import { HistorySearch } from "./HistorySearch";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { requestPreview, orderedRequests } from "../domain";
 import type { NodRequest, RequestStatus } from "../types";
 
@@ -26,25 +26,20 @@ export function RequestList({
   const [status, setStatus] = useState<RequestStatus | "all">("all");
   const [since, setSince] = useState("");
   const term = search.trim().toLocaleLowerCase();
-  const ordered = orderedRequests(requests).filter(
-    (request) =>
-      (status === "all" || request.status === status) &&
-      (!since || request.created_at.slice(0, 10) >= since) &&
-      (!term ||
-        [
-          request.title,
-          request.summary,
-          request.body_markdown,
-          request.id,
-          ...request.fields.map((field) => field.value),
-        ].some((text) => text.toLocaleLowerCase().includes(term))),
+  const ordered = useMemo(
+    () => orderedInboxRows(requests, term, status, since),
+    [requests, term, status, since],
   );
-  const pending = ordered.filter((request) => request.status === "pending");
-  const handled = ordered.filter((request) => request.status !== "pending");
+  // orderedRequests puts every pending row before the handled rows.
+  const firstHandled = ordered.findIndex(
+    (request) => request.status !== "pending",
+  );
+  const pendingCount = firstHandled === -1 ? ordered.length : firstHandled;
+  const handledCount = ordered.length - pendingCount;
   const [pendingExpanded, setPendingExpanded] = useState(true);
   const [handledExpanded, setHandledExpanded] = useState(false);
 
-  const hasPending = pending.length > 0;
+  const hasPending = pendingCount > 0;
   useEffect(() => {
     if (!hasPending) {
       setHandledExpanded(true);
@@ -137,27 +132,27 @@ export function RequestList({
         </label>
       </div>
       {ordered.length === 0 ? <p className="empty">No Requests</p> : null}
-      {pending.length > 0 ? (
+      {hasPending ? (
         <>
           <SectionHeader
             title="Pending"
-            count={pending.length}
+            count={pendingCount}
             expanded={pendingExpanded}
             onToggle={() => setPendingExpanded((expanded) => !expanded)}
           />
-          {pendingExpanded ? pending.map(card) : null}
+          {pendingExpanded ? ordered.slice(0, pendingCount).map(card) : null}
         </>
       ) : null}
-      {handled.length > 0 ? (
+      {handledCount > 0 ? (
         <>
           <SectionHeader
             title="Handled"
-            count={handled.length}
+            count={handledCount}
             expanded={handledExpanded}
             onToggle={() => setHandledExpanded((expanded) => !expanded)}
           />
           {handledExpanded || term || status !== "all" || since
-            ? handled.map(card)
+            ? ordered.slice(pendingCount).map(card)
             : null}
         </>
       ) : null}
@@ -168,6 +163,38 @@ export function RequestList({
       />
     </section>
   );
+}
+
+function orderedInboxRows(
+  requests: NodRequest[],
+  term: string,
+  status: RequestStatus | "all",
+  since: string,
+): NodRequest[] {
+  if (!term && status === "all" && !since) return orderedRequests(requests);
+
+  function matches(request: NodRequest): boolean {
+    if (status !== "all" && request.status !== status) return false;
+    if (since && request.created_at.slice(0, 10) < since) return false;
+    if (!term) return true;
+    return [
+      request.title,
+      request.summary,
+      request.body_markdown,
+      request.id,
+      ...request.fields.map((field) => field.value),
+    ].some((text) => text.toLocaleLowerCase().includes(term));
+  }
+
+  // An invalid timestamp compares as tied with every time in its rank.
+  // Even a discarded row can then change the order of the matches.
+  const hasInvalidDate = requests.some((request) =>
+    Number.isNaN(Date.parse(request.created_at)),
+  );
+  if (hasInvalidDate) {
+    return orderedRequests(requests).filter(matches);
+  }
+  return orderedRequests(requests.filter(matches));
 }
 
 interface SectionHeaderProps {
