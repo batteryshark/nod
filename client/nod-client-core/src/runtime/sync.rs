@@ -53,38 +53,18 @@ impl NodClientRuntime {
 
 async fn run_sync_loop(context: SnapshotContext) {
     let mut has_connected = false;
-    let mut failures = 0u32;
+    let mut short_attempts = 0u32;
     loop {
         context.phase(SyncPhase::Connecting).await;
         let started = Instant::now();
-        let result = run_connection(&context).await;
-        if let Err(error) = &result {
-            if is_unauthorized(error) {
-                let (state, pending_ids) = {
-                    let mut reducer = context.reducer.lock().await;
-                    let pending_ids = reducer.pending_request_ids();
-                    reducer.clear_loaded_data();
-                    reducer.set_error(
-                        "This device registration was revoked. Enroll again to reconnect.",
-                    );
-                    (reducer.state.clone(), pending_ids)
-                };
-                for request_id in pending_ids {
-                    emit_to(
-                        &context.tx,
-                        NodClientMessage::NotificationRemoved {
-                            server_id: context.server_id.clone(),
-                            request_id,
-                        },
-                    )
-                    .await;
-                }
-                emit_to(&context.tx, NodClientMessage::State(Box::new(state))).await;
+        if let Err(error) = run_connection(&context).await {
+            if registration_was_revoked(&error) {
+                clear_revoked_inbox(&context).await;
                 context.phase(SyncPhase::Revoked).await;
                 emit_to(&context.tx, NodClientMessage::AuthRevoked {}).await;
                 return;
             }
-            if !is_expected_reconnect_error(error, has_connected) {
+            if !is_expected_reconnect_error(&error, has_connected) {
                 emit_to(
                     &context.tx,
                     NodClientMessage::TransientError {
@@ -95,23 +75,23 @@ async fn run_sync_loop(context: SnapshotContext) {
             }
         }
         has_connected |= context.reducer.lock().await.state.is_sync_connected;
-        failures = if started.elapsed() >= HEARTBEAT_INTERVAL {
+        short_attempts = if started.elapsed() >= HEARTBEAT_INTERVAL {
             0
         } else {
-            failures.saturating_add(1)
+            short_attempts.saturating_add(1)
         };
         context.phase(SyncPhase::Offline).await;
-        tokio::time::sleep(reconnect_delay(failures)).await;
+        tokio::time::sleep(reconnect_delay(short_attempts)).await;
     }
 }
 
-fn reconnect_delay(failures: u32) -> Duration {
-    let seconds = 1u64 << failures.min(5);
+fn reconnect_delay(short_attempts: u32) -> Duration {
+    let seconds = 1u64 << short_attempts.min(5);
     let jitter = u64::from(uuid::Uuid::new_v4().as_bytes()[0]) * 4;
     Duration::from_millis((seconds * 1000 + jitter).min(MAX_RECONNECT_DELAY.as_millis() as u64))
 }
 
-fn is_unauthorized(error: &Error) -> bool {
+fn registration_was_revoked(error: &Error) -> bool {
     if error
         .downcast_ref::<ApiStatusError>()
         .is_some_and(|error| error.status == reqwest::StatusCode::UNAUTHORIZED)
@@ -120,6 +100,27 @@ fn is_unauthorized(error: &Error) -> bool {
     }
     matches!(error.downcast_ref::<WebSocketError>(), Some(WebSocketError::Http(response)) if response.status().as_u16() == 401)
         || error.downcast_ref::<RegistrationRevoked>().is_some()
+}
+
+async fn clear_revoked_inbox(context: &SnapshotContext) {
+    let (state, pending_ids) = {
+        let mut reducer = context.reducer.lock().await;
+        let pending_ids = reducer.pending_request_ids();
+        reducer.clear_loaded_data();
+        reducer.set_error("This device registration was revoked. Enroll again to reconnect.");
+        (reducer.state.clone(), pending_ids)
+    };
+    for request_id in pending_ids {
+        emit_to(
+            &context.tx,
+            NodClientMessage::NotificationRemoved {
+                server_id: context.server_id.clone(),
+                request_id,
+            },
+        )
+        .await;
+    }
+    emit_to(&context.tx, NodClientMessage::State(Box::new(state))).await;
 }
 
 #[derive(Debug, thiserror::Error)]
