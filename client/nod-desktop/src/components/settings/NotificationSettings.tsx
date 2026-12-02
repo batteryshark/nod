@@ -1,6 +1,13 @@
 import { useState } from "react";
 import type { DesktopPreferences } from "../../dto/desktopPreferences";
 import type { ClientState } from "../../types";
+
+const hourOptions = Array.from({ length: 24 }, (_, hour) => (
+  <option key={hour} value={hour}>
+    {String(hour).padStart(2, "0")}:00
+  </option>
+));
+
 interface Props {
   preferences: DesktopPreferences;
   autostart: boolean;
@@ -9,8 +16,9 @@ interface Props {
   onAutostart: (enabled: boolean) => Promise<boolean>;
   onTest: () => Promise<boolean>;
 }
+
 export function NotificationSettings({
-  preferences,
+  preferences: saved,
   autostart,
   state,
   onSave,
@@ -19,15 +27,34 @@ export function NotificationSettings({
 }: Props): JSX.Element {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState("");
-  async function save(next: Partial<DesktopPreferences>): Promise<void> {
+
+  async function save(changes: Partial<DesktopPreferences>): Promise<void> {
     setBusy(true);
     try {
-      await onSave({ ...preferences, ...next });
+      await onSave({ ...saved, ...changes });
     } finally {
       setBusy(false);
     }
   }
-  const snoozed = (preferences.snoozed_until ?? 0) > Date.now() / 1000;
+
+  function saveQuietHoursEnabled(enabled: boolean): Promise<void> {
+    return save({
+      quiet_start_hour: enabled ? 22 : null,
+      quiet_end_hour: enabled ? 8 : null,
+    });
+  }
+
+  function saveChannelMute(channelKey: string, muted: boolean): Promise<void> {
+    return save({
+      muted_channels: muted
+        ? [...saved.muted_channels, channelKey]
+        : saved.muted_channels.filter((key) => key !== channelKey),
+    });
+  }
+
+  const snoozed = (saved.snoozed_until ?? 0) > Date.now() / 1000;
+  const quietStartHour = saved.quiet_start_hour;
+  const quietHoursEnabled = quietStartHour !== null;
   return (
     <section className="settingsSection">
       <h3>This device</h3>
@@ -43,7 +70,7 @@ export function NotificationSettings({
         <label className="checkRow">
           <input
             type="checkbox"
-            checked={preferences.hide_notification_content}
+            checked={saved.hide_notification_content}
             onChange={(event) =>
               void save({
                 hide_notification_content: event.currentTarget.checked,
@@ -55,7 +82,7 @@ export function NotificationSettings({
         <label className="checkRow">
           <input
             type="checkbox"
-            checked={preferences.load_remote_images}
+            checked={saved.load_remote_images}
             onChange={(event) =>
               void save({ load_remote_images: event.currentTarget.checked })
             }
@@ -81,56 +108,45 @@ export function NotificationSettings({
         {snoozed ? (
           <small>
             Paused until{" "}
-            {new Date(preferences.snoozed_until! * 1000).toLocaleTimeString()}
+            {new Date(saved.snoozed_until! * 1000).toLocaleTimeString()}
           </small>
         ) : null}
         <label className="checkRow">
           <input
             type="checkbox"
-            checked={preferences.quiet_start_hour !== null}
+            checked={quietHoursEnabled}
             onChange={(event) =>
-              void save({
-                quiet_start_hour: event.currentTarget.checked ? 22 : null,
-                quiet_end_hour: event.currentTarget.checked ? 8 : null,
-              })
+              void saveQuietHoursEnabled(event.currentTarget.checked)
             }
           />
           Quiet hours (this device’s local time)
         </label>
-        {preferences.quiet_start_hour !== null ? (
+        {quietHoursEnabled ? (
           <div className="quietHours">
             <label>
               From
               <select
-                value={preferences.quiet_start_hour}
+                value={quietStartHour}
                 onChange={(event) =>
                   void save({
                     quiet_start_hour: Number(event.currentTarget.value),
                   })
                 }
               >
-                {Array.from({ length: 24 }, (_, hour) => (
-                  <option key={hour} value={hour}>
-                    {String(hour).padStart(2, "0")}:00
-                  </option>
-                ))}
+                {hourOptions}
               </select>
             </label>
             <label>
               Until
               <select
-                value={preferences.quiet_end_hour!}
+                value={saved.quiet_end_hour!}
                 onChange={(event) =>
                   void save({
                     quiet_end_hour: Number(event.currentTarget.value),
                   })
                 }
               >
-                {Array.from({ length: 24 }, (_, hour) => (
-                  <option key={hour} value={hour}>
-                    {String(hour).padStart(2, "0")}:00
-                  </option>
-                ))}
+                {hourOptions}
               </select>
             </label>
           </div>
@@ -138,20 +154,14 @@ export function NotificationSettings({
         <h4>Mute notifications by channel</h4>
         <small>Muted requests still appear in your inbox.</small>
         {state.channels.map((channel) => {
-          const key = `${state.selected_server_id}:${channel.id}`;
+          const channelKey = `${state.selected_server_id}:${channel.id}`;
           return (
-            <label className="checkRow" key={key}>
+            <label className="checkRow" key={channelKey}>
               <input
                 type="checkbox"
-                checked={preferences.muted_channels.includes(key)}
+                checked={saved.muted_channels.includes(channelKey)}
                 onChange={(event) =>
-                  void save({
-                    muted_channels: event.currentTarget.checked
-                      ? [...preferences.muted_channels, key]
-                      : preferences.muted_channels.filter(
-                          (value) => value !== key,
-                        ),
-                  })
+                  void saveChannelMute(channelKey, event.currentTarget.checked)
                 }
               />
               {channel.emoji} {channel.name}
