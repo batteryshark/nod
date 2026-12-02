@@ -14,7 +14,7 @@ pub const MIN_RECOMMENDED_ADMIN_TOKEN_LEN: usize = 24;
 
 #[derive(Debug, Clone)]
 pub struct Config {
-    pub(crate) advisor_note: Option<AdvisorNote>,
+    pub(crate) advisor_notes: Vec<AdvisorNote>,
     pub integrations: IntegrationsConfig,
     pub bind: String,
     pub database_url: String,
@@ -35,7 +35,7 @@ impl Config {
         };
         environment::apply_server_env(&mut config)?;
         config.validate()?;
-        config.advisor_note = AdvisorNote::load(&config.data_dir)?;
+        config.advisor_notes = AdvisorNote::load(&config.data_dir)?;
         Ok(config)
     }
 
@@ -51,7 +51,7 @@ impl Config {
 
     fn without_secrets() -> Self {
         Self {
-            advisor_note: None,
+            advisor_notes: Vec::new(),
             integrations: IntegrationsConfig::default(),
             bind: default_bind(),
             database_url: default_database_url(),

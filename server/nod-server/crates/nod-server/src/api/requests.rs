@@ -134,7 +134,7 @@ pub(super) async fn create_request(
         &state,
         req.into(),
         db::CreateRequestMetadata {
-            advisor_note: state.config.advisor_note.as_ref(),
+            advisor_notes: &state.config.advisor_notes,
             origin: origin.as_ref(),
             created_by_issuer_token_id,
             idempotency_key: idempotency_key.as_deref(),

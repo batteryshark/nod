@@ -17,7 +17,7 @@ use crate::{
 
 #[derive(Default)]
 pub struct CreateRequestMetadata<'a> {
-    pub(crate) advisor_note: Option<&'a crate::config::AdvisorNote>,
+    pub(crate) advisor_notes: &'a [crate::config::AdvisorNote],
     pub origin: Option<&'a crate::db::lifecycle::Origin>,
     pub created_by_issuer_token_id: Option<&'a str>,
     pub idempotency_key: Option<&'a str>,
@@ -153,7 +153,7 @@ pub async fn create_request(
         &mut transaction,
         &req,
         metadata.created_by_issuer_token_id,
-        metadata.advisor_note,
+        metadata.advisor_notes,
     )
     .await?;
     let answer_field_json = req

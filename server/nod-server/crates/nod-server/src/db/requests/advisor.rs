@@ -29,7 +29,7 @@ pub(super) async fn assess(
     db: &mut SqliteConnection,
     request: &CreateDecisionRequest,
     issuer: Option<&str>,
-    note: Option<&AdvisorNote>,
+    notes: &[AdvisorNote],
 ) -> Result<RiskAdvice, ApiError> {
     use RiskLevel::{High, Low, Medium};
 
@@ -90,31 +90,26 @@ pub(super) async fn assess(
             if requested_other_guest_scope(db, issuer, fields, other).await? {
                 review.level = Medium;
                 review.history = Some("If both this and a recent request from this caller were approved, the guest could be viewed and operated.".into());
-            } else if let Some(note) = note.filter(|note| {
+            } else if let Some(note) = notes.iter().find(|note| {
                 issuer == Some(note.issuer_token_id.as_str())
-                    && field(fields, "Project") == Some(note.project.as_str())
+                    && note.project.as_deref().is_none_or(|p| field(fields, "Project") == Some(p))
+                    && note.capability.as_deref().is_none_or(|c| scopes == [c])
             }) {
-                let (level, context) = match (note.signal, &review.level) {
-                    (Signal::Routine, Medium) => (
-                        Low,
-                        "Routine for this caller and project; lowered from medium to low.",
-                    ),
-                    (Signal::Routine, Low) => (
-                        Low,
-                        "Routine for this caller and project; already low, no change.",
-                    ),
-                    (Signal::Caution, Low) => (
-                        Medium,
-                        "Caution for this caller and project; raised from low to medium.",
-                    ),
-                    (Signal::Caution, Medium) => (
-                        High,
-                        "Caution for this caller and project; raised from medium to high.",
-                    ),
+                let scope = match (note.project.is_some(), note.capability.is_some()) {
+                    (false, false) => "caller",
+                    (true, false) => "caller and project",
+                    (false, true) => "caller and capability",
+                    (true, true) => "caller, project and capability",
+                };
+                let (level, signal, effect) = match (note.signal, &review.level) {
+                    (Signal::Routine, Medium) => (Low, "Routine", "lowered from medium to low"),
+                    (Signal::Routine, Low) => (Low, "Routine", "already low, no change"),
+                    (Signal::Caution, Low) => (Medium, "Caution", "raised from low to medium"),
+                    (Signal::Caution, Medium) => (High, "Caution", "raised from medium to high"),
                     (_, High) => return Ok(review),
                 };
                 review.level = level;
-                review.context = Some(context.into());
+                review.context = Some(format!("{signal} for this {scope}; {effect}."));
             }
             return Ok(review);
         }

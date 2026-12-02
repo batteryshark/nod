@@ -13,41 +13,58 @@ pub(crate) enum Signal {
 #[derive(Debug, Clone)]
 pub(crate) struct AdvisorNote {
     pub issuer_token_id: String,
-    pub project: String,
+    pub project: Option<String>,
+    pub capability: Option<String>,
     pub signal: Signal,
 }
 
 impl AdvisorNote {
-    pub(super) fn load(data_dir: &Path) -> anyhow::Result<Option<Self>> {
+    pub(super) fn load(data_dir: &Path) -> anyhow::Result<Vec<Self>> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct FileNote {
             issuer_token_id: String,
-            project: String,
+            project: Option<String>,
+            capability: Option<String>,
             signal: Signal,
             note: String,
         }
 
         let bytes = match fs::read(data_dir.join("advisor-note.json")) {
             Ok(bytes) => bytes,
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
             Err(err) => return Err(err).context("cannot read advisor-note.json"),
         };
-        let note: FileNote = serde_json::from_slice(&bytes)
-            .map_err(|_| anyhow::anyhow!("invalid advisor-note.json: check fields and signal"))?;
-        if uuid::Uuid::parse_str(&note.issuer_token_id).is_err()
-            || note.project.trim().is_empty()
-            || note.project != note.project.trim()
-            || note.note.trim().is_empty()
-            || note.note.chars().count() > 160
-        {
-            bail!("advisor-note.json needs an issuer token ID, project and 1–160 character note");
+        let entries: Vec<FileNote> = serde_json::from_slice(&bytes).map_err(|_| {
+            anyhow::anyhow!("invalid advisor-note.json: expected a list of operator notes")
+        })?;
+        if entries.len() > 32 {
+            bail!("advisor-note.json allows at most 32 notes");
         }
-        // The operator's prose stays in the file, never in advice, logs or card storage.
-        Ok(Some(Self {
-            issuer_token_id: note.issuer_token_id,
-            project: note.project,
-            signal: note.signal,
-        }))
+        let mut notes = Vec::new();
+        for (index, entry) in entries.into_iter().enumerate() {
+            if uuid::Uuid::parse_str(&entry.issuer_token_id).is_err()
+                || entry
+                    .project
+                    .as_deref()
+                    .is_some_and(|p| p.is_empty() || p.trim() != p)
+                || !matches!(entry.capability.as_deref(), None | Some("view" | "control"))
+                || entry.note.trim().is_empty()
+                || entry.note.chars().count() > 160
+            {
+                bail!(
+                    "invalid issuer token ID, scope or note at entry {} in advisor-note.json",
+                    index + 1
+                );
+            }
+            // Keep the private prose out of request processing, logs and card storage.
+            notes.push(Self {
+                issuer_token_id: entry.issuer_token_id,
+                project: entry.project,
+                capability: entry.capability,
+                signal: entry.signal,
+            });
+        }
+        Ok(notes)
     }
 }
