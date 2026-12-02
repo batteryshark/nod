@@ -46,7 +46,9 @@ pub(crate) fn spawn_worker(state: AppState) {
                     Ok(Some(claim)) => {
                         let state = state.clone();
                         jobs.spawn(async move {
-                            deliver(&state, claim).await;
+                            if deliver(&state, claim).await.is_err() {
+                                tracing::warn!("callback result storage failure; lease recovery will retry");
+                            }
                         });
                     }
                     Ok(None) => break,
@@ -64,28 +66,26 @@ pub(crate) fn spawn_worker(state: AppState) {
     });
 }
 
-async fn deliver(state: &AppState, claim: callback_deliveries::CallbackClaim) {
-    let blocked = validate_destination(
+async fn deliver(
+    state: &AppState,
+    claim: callback_deliveries::CallbackClaim,
+) -> Result<bool, ApiError> {
+    if validate_destination(
         state.config.callback_allowed_origins.as_deref(),
         Some(&claim.url),
     )
-    .is_err();
-    let status = if blocked {
-        None
-    } else {
-        timeout(Duration::from_secs(10), send(&state.http, &claim))
-            .await
-            .ok()
-            .flatten()
-    };
-    let result = match status {
-        Some(status) if (200..300).contains(&status) => {
-            callback_deliveries::complete(&state.pool, &claim, status).await
-        }
-        _ => callback_deliveries::retry(&state.pool, &claim, status, blocked).await,
-    };
-    if result.is_err() {
-        tracing::warn!("callback result storage failure; lease recovery will retry");
+    .is_err()
+    {
+        return callback_deliveries::retry(&state.pool, &claim, None, true).await;
+    }
+
+    // The deadline covers the POST and its response body, not the lease update.
+    let status = timeout(Duration::from_secs(10), send(&state.http, &claim))
+        .await
+        .unwrap_or(None);
+    match status {
+        Some(code @ 200..=299) => callback_deliveries::complete(&state.pool, &claim, code).await,
+        _ => callback_deliveries::retry(&state.pool, &claim, status, false).await,
     }
 }
 
@@ -184,7 +184,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        deliver(&state, first).await;
+        assert!(deliver(&state, first).await.unwrap());
         let row: (String, i64, i64) =
             sqlx::query_as("SELECT state,attempts,last_status FROM callback_deliveries")
                 .fetch_one(&state.pool)
@@ -204,7 +204,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(next.payload_json, "{\"revision\":1}");
-        deliver(&state, next).await;
+        assert!(deliver(&state, next).await.unwrap());
         let row: (String, i64, i64) =
             sqlx::query_as("SELECT state,attempts,last_status FROM callback_deliveries")
                 .fetch_one(&state.pool)
@@ -339,7 +339,7 @@ mod tests {
         let mut config = (*state.config).clone();
         config.callback_allowed_origins = Some(vec![]);
         state.config = std::sync::Arc::new(config);
-        deliver(&state, claim).await;
+        assert!(deliver(&state, claim).await.unwrap());
         let (status, body): (String, String) = sqlx::query_as(
             "SELECT state,payload_json FROM callback_deliveries WHERE delivery_id='policy'",
         )
@@ -364,7 +364,7 @@ mod tests {
         let mut config = (*state.config).clone();
         config.callback_allowed_origins = None;
         state.config = std::sync::Arc::new(config);
-        deliver(&state, claim).await; // refused local port is retryable, no policy block.
+        assert!(deliver(&state, claim).await.unwrap()); // refused local port is retryable, no policy block.
         let status: String =
             sqlx::query_scalar("SELECT state FROM callback_deliveries WHERE delivery_id='policy'")
                 .fetch_one(&state.pool)
