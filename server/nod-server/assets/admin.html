@@ -1629,14 +1629,43 @@
       const audit = activity.audit || {};
       $("auditHealth").textContent = audit.healthy ? "Audit logging healthy" : `Audit logging needs attention: ${audit.last_error || "status unavailable"}`;
       $("auditHealth").className = audit.healthy ? "hidden" : "danger-text";
-      $("activityRequests").innerHTML = (activity.requests || []).map((request) => {
-        const decisions = request.decisions?.length ? request.decisions.map((entry) => entry.decision) : request.decision ? [request.decision] : [];
-        const receipts = decisions.map((decision) => `<li>${esc(decision.actor_user_id || "Unknown user")}: ${esc(decision.option_label)} · ${esc(formatDate(decision.resolved_at))}${answerReceipt(decision)}${decision.text ? `<p>${esc(decision.text)}</p>` : ""}</li>`).join("");
-        const ageMinutes = Math.max(0, Math.floor((Date.now() - new Date(request.created_at).getTime()) / 60000));
-        const age = request.status === "pending" && Number.isFinite(ageMinutes) ? ` · waiting ${ageMinutes < 60 ? `${ageMinutes}m` : `${Math.floor(ageMinutes / 60)}h`}` : "";
-        return `<tr><td><button data-inspect-request="${esc(request.id)}">${esc(request.title)}</button></td><td>${esc(request.channel_id)}</td><td>${esc(request.status + age)}</td><td>${esc(formatDate(request.updated_at))}</td></tr>`;
-      }).join("") || '<tr><td colspan="4">No recent requests.</td></tr>';
-      $("activityDeliveries").innerHTML = (activity.deliveries || []).map((delivery,index) => `<tr><td><button data-inspect-push="${index}">${esc((activity.requests || []).find((request) => request.id === delivery.request_id)?.title || delivery.request_id)}</button></td><td>${esc(state.devices.find((device) => device.id === delivery.device_id)?.name || delivery.device_id)}</td><td>${esc(delivery.status)}</td><td>${esc(delivery.attempts)}</td><td>${esc(formatDate(delivery.updated_at))}<br>${esc(delivery.error || "")}</td></tr>`).join("") || '<tr><td colspan="5">No push delivery attempts. WebSocket clients receive requests through their live connection.</td></tr>';
+
+      const requests = activity.requests || [];
+      const deliveries = activity.deliveries || [];
+      $("activityRequests").innerHTML =
+        requests.map(recentRequestRow).join("") ||
+        '<tr><td colspan="4">No recent requests.</td></tr>';
+      $("activityDeliveries").innerHTML = deliveries.map((delivery, index) =>
+        pushDeliveryRow(delivery, index, requests)).join("") ||
+        '<tr><td colspan="5">No push delivery attempts. WebSocket clients receive requests through their live connection.</td></tr>';
+    }
+
+    function recentRequestRow(request) {
+      let waiting = "";
+      if (request.status === "pending") {
+        const elapsed = Date.now() - new Date(request.created_at).getTime();
+        const minutes = Math.max(0, Math.floor(elapsed / 60000));
+        if (Number.isFinite(minutes)) {
+          const age = minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h`;
+          waiting = ` · waiting ${age}`;
+        }
+      }
+      return `<tr><td><button data-inspect-request="${esc(request.id)}">` +
+        `${esc(request.title)}</button></td>` +
+        `<td>${esc(request.channel_id)}</td>` +
+        `<td>${esc(request.status + waiting)}</td>` +
+        `<td>${esc(formatDate(request.updated_at))}</td></tr>`;
+    }
+
+    function pushDeliveryRow(delivery, index, requests) {
+      const request = requests.find(item => item.id === delivery.request_id);
+      const device = state.devices.find(item => item.id === delivery.device_id);
+      return `<tr><td><button data-inspect-push="${index}">` +
+        `${esc(request?.title || delivery.request_id)}</button></td>` +
+        `<td>${esc(device?.name || delivery.device_id)}</td>` +
+        `<td>${esc(delivery.status)}</td><td>${esc(delivery.attempts)}</td>` +
+        `<td>${esc(formatDate(delivery.updated_at))}<br>` +
+        `${esc(delivery.error || "")}</td></tr>`;
     }
 
     function render() {
