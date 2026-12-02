@@ -98,8 +98,6 @@ export function useDesktopClient(): DesktopClient {
 
   useEffect(() => {
     let cancelled = false;
-    let stopListening: (() => void) | undefined;
-
     getDesktopPreferences()
       .then((value) => {
         if (!cancelled) setPreferences(value);
@@ -111,33 +109,45 @@ export function useDesktopClient(): DesktopClient {
       })
       .catch((reason: unknown) => setError(String(reason)));
 
-    // Subscribe before taking the snapshot, and never let a delayed command
-    // response overwrite a newer state event from the shared runtime.
-    async function start(): Promise<void> {
-      try {
-        const unlisten = await listenForRuntimeMessages((message) => {
-          if (cancelled) return;
-          if (message.kind === "state") stateEvents.current += 1;
-          applyRuntimeMessage(message, setState, setError);
-        });
-        if (cancelled) {
-          unlisten();
-          return;
-        }
-        stopListening = unlisten;
-        const revision = stateEvents.current;
-        const loaded = await getState();
-        if (!cancelled && stateEvents.current === revision) setState(loaded);
-      } catch (reason) {
-        if (!cancelled) setError(String(reason));
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
-    void start();
-
     return () => {
       cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let unmounted = false;
+    let stopListening: (() => void) | undefined;
+
+    function receiveRuntimeMessage(message: RuntimeMessage): void {
+      if (unmounted) return;
+      if (message.kind === "state") stateEvents.current += 1;
+      applyRuntimeMessage(message, setState, setError);
+    }
+
+    async function listenThenLoadSnapshot(): Promise<void> {
+      try {
+        stopListening = await listenForRuntimeMessages(receiveRuntimeMessage);
+        if (unmounted) {
+          // Cleanup ran before the bridge handed us the listener.
+          stopListening();
+          return;
+        }
+
+        const revisionAtSnapshot = stateEvents.current;
+        const snapshot = await getState();
+        if (!unmounted && stateEvents.current === revisionAtSnapshot) {
+          setState(snapshot);
+        }
+      } catch (reason) {
+        if (!unmounted) setError(String(reason));
+      } finally {
+        if (!unmounted) setLoading(false);
+      }
+    }
+
+    void listenThenLoadSnapshot();
+    return () => {
+      unmounted = true;
       stopListening?.();
     };
   }, []);
