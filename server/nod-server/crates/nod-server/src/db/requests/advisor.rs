@@ -50,7 +50,10 @@ pub(super) async fn assess(
             return Ok(advice(High, reason));
         }
         if execute {
-            return Ok(advice(High, "Approval would allow commands to run as the host account, outside a sandbox."));
+            return Ok(advice(
+                High,
+                "Approval would allow commands to run as the host account, outside a sandbox.",
+            ));
         }
     }
 
@@ -75,7 +78,10 @@ pub(super) async fn assess(
         .any(|phrase| text.contains(phrase));
     }
     if broad {
-        return Ok(advice(High, "The request describes broad command access that could change files or settings."));
+        return Ok(advice(
+            High,
+            "The request describes broad command access that could change files or settings.",
+        ));
     }
     if ssh {
         if matches!(scopes.as_slice(), ["forced command"] | ["read-only"]) {
@@ -86,21 +92,41 @@ pub(super) async fn assess(
 
     if target == "guest" {
         if matches!(scopes.as_slice(), ["view", "control"] | ["control", "view"]) {
-            return Ok(advice(Medium, "Approval would allow both viewing and operating the guest desktop."));
+            return Ok(advice(
+                Medium,
+                "Approval would allow both viewing and operating the guest desktop.",
+            ));
         }
         if matches!(scopes.as_slice(), ["view"] | ["control"]) {
-            let other = if scopes == ["view"] { "control" } else { "view" };
+            let other = if scopes == ["view"] {
+                "control"
+            } else {
+                "view"
+            };
             let mut review = if scopes == ["view"] {
                 advice(Low, "The requested scope is guest viewing only; screen contents may still be sensitive.")
             } else {
                 advice(Medium, "Approval would allow operations on the guest, including changes to its running state.")
             };
-            if requested_other_guest_scope(db, issuer, fields, other).await? {
+            let machine = field(fields, "Machine");
+            if machine.is_some()
+                && recent_fields(db, issuer).await?.iter().any(|prior| {
+                    field(prior, "Machine") == machine
+                        && field(prior, "Project") == field(fields, "Project")
+                        && field(prior, "Account") == field(fields, "Account")
+                        && field(prior, "Target").is_some_and(|v| v.eq_ignore_ascii_case("guest"))
+                        && field(prior, "Capabilities")
+                            .is_some_and(|v| v.eq_ignore_ascii_case(other))
+                })
+            {
                 review.level = Medium;
                 review.history = Some("If both this and a recent request from this caller were approved, the guest could be viewed and operated.".into());
             } else if let Some(note) = notes.iter().find(|note| {
                 issuer == Some(note.issuer_token_id.as_str())
-                    && note.project.as_deref().is_none_or(|p| field(fields, "Project") == Some(p))
+                    && note
+                        .project
+                        .as_deref()
+                        .is_none_or(|p| field(fields, "Project") == Some(p))
                     && note.capability.as_deref().is_none_or(|c| scopes == [c])
             }) {
                 let scope = match (note.project.is_some(), note.capability.is_some()) {
@@ -122,17 +148,77 @@ pub(super) async fn assess(
             return Ok(review);
         }
     }
-    Ok(advice(Medium, "Nod does not recognize a specific access scope here; check what approval would allow."))
+    if scopes.contains(&"manage organization roles") {
+        return Ok(advice(High, "Approval would let this caller manage roles across the organization, even during a short grant."));
+    }
+    if target == "all tenant archives" && scopes.contains(&"export contents") {
+        return Ok(advice(High, "Approval would disclose the contents of every tenant archive. Ending the grant would not recall exported copies."));
+    }
+
+    if let (Some(project), Some(resource)) = (field(fields, "Project"), field(fields, "Target")) {
+        // Match positive capability verbs, not the title, summary or a button named Approve.
+        // An object named after the verb must also match ("edit final copy" != "publish drafts").
+        let duties: Vec<_> = scopes
+            .iter()
+            .filter_map(|cap| complementary_duty(cap))
+            .collect();
+        if !duties.is_empty() {
+            let both = recent_fields(db, issuer).await?.iter().find_map(|prior| {
+                if field(prior, "Project") != Some(project)
+                    || field(prior, "Target") != Some(resource)
+                    || field(prior, "Machine") != field(fields, "Machine")
+                {
+                    return None;
+                }
+                let prior_caps = field(prior, "Capabilities")?;
+                duties.iter().find_map(|&(other, object, both)| {
+                    prior_caps
+                        .split(',')
+                        .any(|cap| {
+                            let (v, obj) = duty(cap.trim());
+                            v.eq_ignore_ascii_case(other) && obj.eq_ignore_ascii_case(object)
+                        })
+                        .then_some(both)
+                })
+            });
+            if let Some(both) = both {
+                let mut review = advice(High, &format!("Approving both requests would let this caller {both} on the same project target."));
+                review.history = Some("This caller recently requested the other capability for the same target. The earlier request need not have been approved.".into());
+                return Ok(review);
+            }
+        }
+    }
+    Ok(advice(
+        Medium,
+        "Nod does not recognize a specific access scope here; check what approval would allow.",
+    ))
 }
 
-async fn requested_other_guest_scope(
+fn duty(cap: &str) -> (&str, &str) {
+    cap.split_once(char::is_whitespace)
+        .map_or((cap, ""), |(verb, object)| (verb, object.trim()))
+}
+
+fn complementary_duty(cap: &str) -> Option<(&str, &str, &'static str)> {
+    let (verb, object) = duty(cap);
+    let (other, both) = match verb {
+        "submit" => ("approve", "submit and approve"),
+        "approve" => ("submit", "submit and approve"),
+        "edit" => ("publish", "edit and publish"),
+        "publish" => ("edit", "edit and publish"),
+        "write" => ("deploy", "write and deploy"),
+        "deploy" => ("write", "write and deploy"),
+        _ => return None,
+    };
+    Some((other, object, both))
+}
+
+async fn recent_fields(
     db: &mut SqliteConnection,
     issuer: Option<&str>,
-    fields: &[CardField],
-    other: &str,
-) -> Result<bool, ApiError> {
-    let (Some(issuer), Some(machine)) = (issuer, field(fields, "Machine")) else {
-        return Ok(false);
+) -> Result<Vec<Vec<CardField>>, ApiError> {
+    let Some(issuer) = issuer else {
+        return Ok(Vec::new());
     };
     // The issuer index orders equal keys by rowid. Read at most 12 prior cards;
     // pending and denied requests are signals, not evidence of a grant.
@@ -145,18 +231,8 @@ async fn requested_other_guest_scope(
     .bind(issuer)
     .fetch_all(db)
     .await?;
-    for json in rows {
-        let Ok(prior) = serde_json::from_str::<Vec<CardField>>(&json) else {
-            continue;
-        };
-        if field(&prior, "Machine") == Some(machine)
-            && field(&prior, "Project") == field(fields, "Project")
-            && field(&prior, "Account") == field(fields, "Account")
-            && field(&prior, "Target").is_some_and(|v| v.eq_ignore_ascii_case("guest"))
-            && field(&prior, "Capabilities").is_some_and(|v| v.eq_ignore_ascii_case(other))
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Ok(rows
+        .iter()
+        .filter_map(|json| serde_json::from_str(json).ok())
+        .collect())
 }
