@@ -97,7 +97,9 @@ CREATE TABLE IF NOT EXISTS issuer_tokens (
     token_hash TEXT NOT NULL UNIQUE,
     scopes_json TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    revoked_at TEXT
+    revoked_at TEXT,
+    advisor_signal TEXT,
+    advisor_note TEXT
 );
 
 CREATE TABLE IF NOT EXISTS user_enrollment_codes (

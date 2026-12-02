@@ -121,21 +121,10 @@ pub(super) async fn assess(
             {
                 review.level = Medium;
                 review.history = Some("If both this and a recent request from this caller were approved, the guest could be viewed and operated.".into());
-            } else if let Some(note) = notes.iter().find(|note| {
-                issuer == Some(note.issuer_token_id.as_str())
-                    && note
-                        .project
-                        .as_deref()
-                        .is_none_or(|p| field(fields, "Project") == Some(p))
-                    && note.capability.as_deref().is_none_or(|c| scopes == [c])
-            }) {
-                let scope = match (note.project.is_some(), note.capability.is_some()) {
-                    (false, false) => "caller",
-                    (true, false) => "caller and project",
-                    (false, true) => "caller and capability",
-                    (true, true) => "caller, project and capability",
-                };
-                let (level, signal, effect) = match (note.signal, &review.level) {
+            } else if let Some((signal, scope)) =
+                guest_note_signal(db, issuer, field(fields, "Project"), scopes[0], notes).await?
+            {
+                let (level, signal, effect) = match (signal, &review.level) {
                     (Signal::Routine, Medium) => (Low, "Routine", "lowered from medium to low"),
                     (Signal::Routine, Low) => (Low, "Routine", "already low, no change"),
                     (Signal::Caution, Low) => (Medium, "Caution", "raised from low to medium"),
@@ -192,6 +181,40 @@ pub(super) async fn assess(
         Medium,
         "Nod does not recognize a specific access scope here; check what approval would allow.",
     ))
+}
+
+async fn guest_note_signal(
+    db: &mut SqliteConnection,
+    issuer: Option<&str>,
+    project: Option<&str>,
+    capability: &str,
+    file_notes: &[AdvisorNote],
+) -> Result<Option<(Signal, &'static str)>, ApiError> {
+    let Some(issuer) = issuer else {
+        return Ok(None);
+    };
+    for note in file_notes {
+        if note.issuer_token_id == issuer
+            && note.project.as_deref().is_none_or(|p| project == Some(p))
+            && note.capability.as_deref().is_none_or(|c| c == capability)
+        {
+            let scope = match (note.project.is_some(), note.capability.is_some()) {
+                (false, false) => "caller",
+                (true, false) => "caller and project",
+                (false, true) => "caller and capability",
+                (true, true) => "caller, project and capability",
+            };
+            return Ok(Some((note.signal, scope)));
+        }
+    }
+    // Request creation reads only the fallback signal, never the private prose.
+    let signal = sqlx::query_scalar::<_, Signal>(
+        "SELECT advisor_signal FROM issuer_tokens WHERE id = ? AND advisor_signal IS NOT NULL",
+    )
+    .bind(issuer)
+    .fetch_optional(db)
+    .await?;
+    Ok(signal.map(|s| (s, "caller")))
 }
 
 fn duty(cap: &str) -> (&str, &str) {

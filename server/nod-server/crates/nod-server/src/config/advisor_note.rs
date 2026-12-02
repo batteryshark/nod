@@ -1,13 +1,25 @@
 use std::{fs, io::ErrorKind, path::Path};
 
 use anyhow::{bail, Context};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
+#[sqlx(rename_all = "lowercase")]
 pub(crate) enum Signal {
     Routine,
     Caution,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IssuerNote {
+    pub signal: Signal,
+    pub note: String,
+}
+
+pub(crate) fn valid_note_text(text: &str) -> bool {
+    !text.trim().is_empty() && text.chars().count() <= 160
 }
 
 #[derive(Debug, Clone)]
@@ -54,8 +66,7 @@ impl AdvisorNote {
                 .as_deref()
                 .is_some_and(|p| p.is_empty() || p.trim() != p)
                 || !matches!(entry.capability.as_deref(), None | Some("view" | "control"))
-                || entry.note.trim().is_empty()
-                || entry.note.chars().count() > 160
+                || !valid_note_text(&entry.note)
             {
                 bail!(
                     "invalid scope or note at entry {} in advisor-note.json",

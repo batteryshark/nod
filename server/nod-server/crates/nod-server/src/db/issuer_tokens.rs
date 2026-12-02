@@ -6,9 +6,46 @@ use super::{
 };
 use crate::{
     auth::{generate_token, hash_secret, new_id},
+    config::IssuerNote,
     error::ApiError,
     models::{AdminIssuerToken, CreateIssuerTokenRequest, CreateIssuerTokenResponse},
 };
+
+pub(crate) async fn issuer_note(
+    pool: &SqlitePool,
+    token_id: &str,
+) -> Result<Option<IssuerNote>, ApiError> {
+    let row = sqlx::query("SELECT advisor_signal, advisor_note FROM issuer_tokens WHERE id = ?")
+        .bind(token_id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let Some(signal) = row.try_get("advisor_signal")? else {
+        return Ok(None);
+    };
+    Ok(Some(IssuerNote {
+        signal,
+        note: row.try_get("advisor_note")?,
+    }))
+}
+
+pub(crate) async fn set_issuer_note(
+    pool: &SqlitePool,
+    token_id: &str,
+    note: Option<&IssuerNote>,
+) -> Result<(), ApiError> {
+    let result =
+        sqlx::query("UPDATE issuer_tokens SET advisor_signal = ?, advisor_note = ? WHERE id = ?")
+            .bind(note.map(|n| n.signal))
+            .bind(note.map(|n| n.note.as_str()))
+            .bind(token_id)
+            .execute(pool)
+            .await?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError::NotFound);
+    }
+    Ok(())
+}
 
 pub async fn list_issuer_tokens_for_admin(
     pool: &SqlitePool,

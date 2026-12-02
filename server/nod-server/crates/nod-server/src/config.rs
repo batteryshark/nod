@@ -6,7 +6,7 @@ mod advisor_note;
 mod environment;
 mod file;
 mod integrations;
-pub(crate) use advisor_note::{AdvisorNote, Signal};
+pub(crate) use advisor_note::{valid_note_text, AdvisorNote, IssuerNote, Signal};
 pub use integrations::{IntegrationsConfig, NatsConfig};
 
 /// Shorter admin tokens are accepted but warned about at startup.

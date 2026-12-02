@@ -1,4 +1,5 @@
 use axum::{
+    extract::DefaultBodyLimit,
     routing::{delete, get, post, put},
     Json, Router,
 };
@@ -79,6 +80,13 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/admin/issuer-tokens/{token_id}",
             delete(admin_endpoints::revoke_admin_issuer_token),
+        )
+        .route(
+            "/api/v1/admin/issuer-tokens/{token_id}/advisor-note",
+            get(admin_endpoints::get_issuer_note)
+                .put(admin_endpoints::put_issuer_note)
+                .delete(admin_endpoints::delete_issuer_note)
+                .layer(DefaultBodyLimit::max(4096)),
         )
         .route(
             "/api/v1/admin/test-requests",

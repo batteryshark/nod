@@ -1,7 +1,8 @@
 use axum::{
-    extract::{Path, State},
-    http::HeaderMap,
-    Json,
+    extract::{Path, Request, State},
+    http::{header, HeaderMap, StatusCode},
+    response::IntoResponse,
+    Json, RequestExt,
 };
 use serde_json::json;
 
@@ -12,7 +13,9 @@ use super::responses::{
     UserResponse,
 };
 use crate::{
-    auth, db,
+    auth,
+    config::{valid_note_text, IssuerNote},
+    db,
     error::ApiError,
     models::{
         AdminApnsRelaySettings, AdminAppleAppAttestSettings, AdminDeviceAttestationSettings,
@@ -294,6 +297,58 @@ pub(super) async fn list_admin_issuer_tokens(
     auth::require_admin(&headers, state.config.admin_token()).await?;
     let tokens = db::list_issuer_tokens_for_admin(&state.pool).await?;
     Ok(Json(AdminIssuerTokensResponse { tokens }))
+}
+
+pub(super) async fn get_issuer_note(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(token_id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    auth::require_admin(&headers, state.config.admin_token()).await?;
+    let note = db::issuer_note(&state.pool, &token_id).await?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({ "note": note })),
+    ))
+}
+
+pub(super) async fn put_issuer_note(
+    State(state): State<AppState>,
+    Path(token_id): Path<String>,
+    request: Request,
+) -> Result<StatusCode, ApiError> {
+    auth::require_admin(request.headers(), state.config.admin_token()).await?;
+    let Json(note) = request
+        .extract::<Json<IssuerNote>, _>()
+        .await
+        .map_err(|_| {
+            ApiError::BadRequest("expected a routine or caution signal and a private note".into())
+        })?;
+    if !valid_note_text(&note.note) {
+        return Err(ApiError::BadRequest(
+            "note must be nonblank and at most 160 characters".into(),
+        ));
+    }
+    db::set_issuer_note(&state.pool, &token_id, Some(&note)).await?;
+    state
+        .audit
+        .record("issuer_note.updated", &json!({ "id": token_id }))
+        .await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) async fn delete_issuer_note(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(token_id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    auth::require_admin(&headers, state.config.admin_token()).await?;
+    db::set_issuer_note(&state.pool, &token_id, None).await?;
+    state
+        .audit
+        .record("issuer_note.removed", &json!({ "id": token_id }))
+        .await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub(super) async fn create_issuer_token(

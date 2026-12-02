@@ -27,6 +27,7 @@ pub use devices::{
 };
 pub use enrollment::{create_enrollment_code, enroll_device};
 pub use issuer_tokens::{create_issuer_token, list_issuer_tokens_for_admin, revoke_issuer_token};
+pub(crate) use issuer_tokens::{issuer_note, set_issuer_note};
 pub use subscriptions::{
     clear_channel, set_subscription, set_user_subscription, update_device_preferences,
     update_notification_preferences, update_push_token,

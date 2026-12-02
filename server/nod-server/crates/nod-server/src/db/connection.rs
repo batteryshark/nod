@@ -40,6 +40,8 @@ async fn migrate_existing_databases(pool: &SqlitePool) -> anyhow::Result<()> {
     for (table, column, definition) in [
         ("requests", "answer_field_json", "TEXT"),
         ("requests", "risk_advice_json", "TEXT"),
+        ("issuer_tokens", "advisor_signal", "TEXT"),
+        ("issuer_tokens", "advisor_note", "TEXT"),
         ("push_deliveries", "lease_until", "INTEGER"),
         (
             "push_deliveries",
