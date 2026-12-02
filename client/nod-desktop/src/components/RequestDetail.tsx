@@ -158,7 +158,7 @@ export function RequestDetail({
       </div>
       {request.status === "pending" ? (
         <div className="options">
-          {advice && actions.length > 0 && <strong className="detailLabel">Your answer</strong>}
+          {advice && options.length > 0 && <strong className="detailLabel">Your answer</strong>}
           {isValueUnsupported(request) ? <p role="note">{VALUE_UNSUPPORTED_INSTRUCTION}</p> : null}
           <div className="optionButtons">
             {options.map((option) => {
