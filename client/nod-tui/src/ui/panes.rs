@@ -125,29 +125,27 @@ fn channel_item<'a>(channel: &Channel, selected_id: Option<&str>, app: &AppState
 }
 
 fn render_request_list(frame: &mut Frame<'_>, area: Rect, app: &AppState) {
+    let requests = app.visible_requests();
     let selected_id = app.selected_request().map(|request| request.id.as_str());
-    let items: Vec<ListItem<'_>> = app
-        .visible_requests()
-        .into_iter()
-        .map(|request| request_item(request, selected_id))
-        .collect();
+    let selected = requests
+        .iter()
+        .position(|request| Some(request.id.as_str()) == selected_id);
+    let items = if requests.is_empty() {
+        vec![ListItem::new("No requests")]
+    } else {
+        requests
+            .into_iter()
+            .map(|request| request_item(request, selected_id))
+            .collect()
+    };
     let title = if app.filter().is_empty() {
         format!("Requests{}", app.history_hint())
     } else {
         format!("Requests /{}{}", app.filter(), app.history_hint())
     };
 
-    let empty = if items.is_empty() {
-        vec![ListItem::new("No requests")]
-    } else {
-        items
-    };
-    let selected = app
-        .visible_requests()
-        .iter()
-        .position(|request| Some(request.id.as_str()) == selected_id);
     frame.render_stateful_widget(
-        List::new(empty).block(focused_block(&title, app.focus() == Focus::Requests)),
+        List::new(items).block(focused_block(&title, app.focus() == Focus::Requests)),
         area,
         &mut ListState::default().with_selected(selected),
     );
