@@ -1,3 +1,4 @@
+mod advisor;
 mod create;
 mod decisions;
 mod maintenance;

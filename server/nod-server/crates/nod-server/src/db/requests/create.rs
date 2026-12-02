@@ -148,6 +148,8 @@ pub async fn create_request(
         }
     }
 
+    let advice = super::advisor::assess(&mut transaction, &req, metadata.created_by_issuer_token_id)
+        .await?;
     let answer_field_json = req
         .answer_field
         .as_ref()
@@ -177,9 +179,9 @@ pub async fn create_request(
         INSERT INTO requests (
             id, channel_id, title, summary, body_markdown, fields_json, links_json,
             image_url, notification_json, dedupe_key, expires_at, status,
-            created_at, updated_at, callback_url, decision_resolution, created_by_issuer_token_id, recipient_salt, explicit_recipients
+            created_at, updated_at, callback_url, decision_resolution, created_by_issuer_token_id, recipient_salt, explicit_recipients, answer_field_json, risk_advice_json
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, lower(hex(randomblob(32))), ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, lower(hex(randomblob(32))), ?, ?, ?)
         "#,
     )
     .bind(&id)
@@ -202,14 +204,10 @@ pub async fn create_request(
     .bind(decision_resolution.as_str())
     .bind(metadata.created_by_issuer_token_id)
     .bind(req.recipients.is_some())
+    .bind(answer_field_json)
+    .bind(serde_json::to_string(&advice)?)
     .execute(&mut *transaction)
     .await?;
-
-    sqlx::query("UPDATE requests SET answer_field_json=? WHERE id=?")
-        .bind(answer_field_json)
-        .bind(&id)
-        .execute(&mut *transaction)
-        .await?;
 
     for user_id in &recipients {
         insert_request_recipient(&mut transaction, &id, user_id).await?;

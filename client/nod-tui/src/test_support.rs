@@ -82,6 +82,7 @@ pub fn request_with_status(id: &str, channel_id: &str, status: RequestStatus) ->
         options: Vec::new(),
         request_digest: Some("digest".to_string()),
         signing: None,
+        risk_advice: None,
     }
 }
 

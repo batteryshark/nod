@@ -152,6 +152,23 @@ impl From<&str> for DecisionResolution {
 
 // --- Wire request DTOs -------------------------------------------------------
 
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RiskLevel {
+    High,
+    Medium,
+    Low,
+}
+
+/// Display-only server advice. Not issuer input or part of the signed request.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RiskAdvice {
+    pub level: RiskLevel,
+    pub reason: String,
+}
+
 /// A Nod decision request as it appears on the wire. The server projects its
 /// internal model into this shape; clients deserialize it directly. Unknown
 /// fields are ignored, so a newer server can add wire fields without breaking
@@ -159,6 +176,8 @@ impl From<&str> for DecisionResolution {
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk_advice: Option<RiskAdvice>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

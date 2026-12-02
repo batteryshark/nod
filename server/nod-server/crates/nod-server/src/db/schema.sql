@@ -148,6 +148,7 @@ CREATE TABLE IF NOT EXISTS requests (
     recipient_salt TEXT NOT NULL DEFAULT '',
     explicit_recipients INTEGER NOT NULL DEFAULT 0,
     revision INTEGER NOT NULL DEFAULT 0,
+    risk_advice_json TEXT,
     created_by_issuer_token_id TEXT REFERENCES issuer_tokens(id)
 );
 

@@ -62,6 +62,7 @@ impl Fixture {
             ],
             request_digest: None,
             signing: None,
+            risk_advice: None,
         };
         // What a 1.2.0 server returns at create time: the legacy line snapshot
         // at the top level plus the collapsed nod-request-v1 context.

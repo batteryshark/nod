@@ -19,6 +19,8 @@ pub use nod_proto::DecisionSignature as SubmitDecisionSignature;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DecisionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk_advice: Option<nod_proto::RiskAdvice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer_field: Option<nod_proto::AnswerField>,
     pub id: String,
     pub channel_id: String,
@@ -74,6 +76,7 @@ impl DecisionRequest {
 impl From<&DecisionRequest> for nod_proto::Request {
     fn from(request: &DecisionRequest) -> Self {
         nod_proto::Request {
+            risk_advice: request.risk_advice.clone(),
             answer_field: request.answer_field.clone(),
             id: request.id.clone(),
             request_id: request.id.clone(),

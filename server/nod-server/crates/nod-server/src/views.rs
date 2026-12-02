@@ -128,6 +128,7 @@ mod tests {
             options: Vec::new(),
             private_recipients: false,
             signing: None,
+            risk_advice: None,
         };
 
         let callback = serde_json::to_value(CallbackPayload::from_request(&request)).unwrap();

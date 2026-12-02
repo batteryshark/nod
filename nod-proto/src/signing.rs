@@ -586,6 +586,11 @@ mod tests {
             }],
             request_digest: None,
             signing: None,
+            // Advice must not change any of the frozen digest vectors above.
+            risk_advice: Some(crate::RiskAdvice {
+                level: crate::RiskLevel::Medium,
+                reason: "Display only".into(),
+            }),
         }
     }
 

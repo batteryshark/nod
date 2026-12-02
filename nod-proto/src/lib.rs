@@ -41,6 +41,7 @@ pub use receipt::{
 pub use request::{
     CardField, CardLink, CreateDecisionRequest, CreatedDecisionRequest, DecisionResolution,
     OptionKind, Request, RequestNotification, RequestOption, RequestSigningContext, RequestStatus,
+    RiskAdvice, RiskLevel,
 };
 #[allow(deprecated)]
 pub use signing::{

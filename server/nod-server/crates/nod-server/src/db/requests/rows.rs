@@ -80,6 +80,10 @@ fn request_from_rows(row: SqliteRow, related: RelatedRows) -> Result<DecisionReq
     let commitment = nod_proto::recipients_commitment(&related.recipients, &salt)
         .map_err(|err| ApiError::Internal(err.to_string()))?;
     let mut request = DecisionRequest {
+        risk_advice: row
+            .get::<Option<String>, _>("risk_advice_json")
+            .map(|v| serde_json::from_str(&v))
+            .transpose()?,
         answer_field: row
             .get::<Option<String>, _>("answer_field_json")
             .map(|v| serde_json::from_str::<nod_proto::AnswerField>(&v))

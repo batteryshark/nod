@@ -1,0 +1,126 @@
+use nod_proto::{CardField, CreateDecisionRequest, RiskAdvice, RiskLevel};
+use sqlx::SqliteConnection;
+
+use crate::error::ApiError;
+
+fn advice(level: RiskLevel, reason: &str) -> RiskAdvice {
+    RiskAdvice {
+        level,
+        reason: reason.to_owned(),
+    }
+}
+
+// Only unambiguous labeled fields describe a scope. In particular, the standard
+// Factory guest card's body warns about host execution too.
+fn field<'a>(fields: &'a [CardField], label: &str) -> Option<&'a str> {
+    let mut matches = fields
+        .iter()
+        .filter(|f| f.label.trim().eq_ignore_ascii_case(label));
+    let value = matches.next()?.value.trim();
+    (!value.is_empty() && matches.next().is_none()).then_some(value)
+}
+
+pub(super) async fn assess(
+    db: &mut SqliteConnection,
+    request: &CreateDecisionRequest,
+    issuer: Option<&str>,
+) -> Result<RiskAdvice, ApiError> {
+    use RiskLevel::{High, Low, Medium};
+
+    let fields = &request.fields;
+    let target = field(fields, "Target").unwrap_or("").to_ascii_lowercase();
+    let caps = field(fields, "Capabilities")
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let scopes: Vec<_> = caps.split(',').map(str::trim).collect();
+    if target == "host" && scopes.contains(&"execute") {
+        return Ok(advice(High, "Approval would allow commands to run as the host account, outside a sandbox."));
+    }
+    if target == "host" && scopes.contains(&"files") {
+        return Ok(advice(High, "Approval would allow files to be read and replaced as the host account."));
+    }
+
+    // Look at each description separately: do not manufacture a phrase across
+    // fields, or mistake a response deadline for a limit on the access itself.
+    let descriptions = [&request.title, &request.summary, &request.body_markdown];
+    let mut ssh = scopes.contains(&"ssh");
+    let mut broad = false;
+    for description in descriptions {
+        let text = description.to_ascii_lowercase();
+        ssh |= text
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word == "ssh");
+        broad |= [
+            "arbitrary commands",
+            "unrestricted shell",
+            "arbitrary ssh",
+            "unrestricted ssh",
+            "full ssh",
+        ]
+        .iter()
+        .any(|phrase| text.contains(phrase));
+    }
+    if broad {
+        return Ok(advice(High, "The request describes broad command access that could change files or settings."));
+    }
+    if ssh {
+        if matches!(scopes.as_slice(), ["forced command"] | ["read-only"]) {
+            return Ok(advice(Medium, "The card describes restricted SSH; verify that the remote account enforces the limit."));
+        }
+        return Ok(advice(High, "SSH is described without a clear command restriction; approval could allow an interactive shell."));
+    }
+
+    if target == "guest" {
+        if matches!(scopes.as_slice(), ["view", "control"] | ["control", "view"]) {
+            return Ok(advice(Medium, "Approval would allow both viewing and operating the guest desktop."));
+        }
+        if matches!(scopes.as_slice(), ["view"] | ["control"]) {
+            let other = if scopes == ["view"] { "control" } else { "view" };
+            if requested_other_guest_scope(db, issuer, fields, other).await? {
+                return Ok(advice(Medium, "If both this and a recent request from this caller were approved, the guest could be viewed and operated."));
+            }
+            return Ok(if scopes == ["view"] {
+                advice(Low, "The requested scope is guest viewing only; screen contents may still be sensitive.")
+            } else {
+                advice(Medium, "Approval would allow operations on the guest, including changes to its running state.")
+            });
+        }
+    }
+    Ok(advice(Medium, "Nod does not recognize a specific access scope here; check what approval would allow."))
+}
+
+async fn requested_other_guest_scope(
+    db: &mut SqliteConnection,
+    issuer: Option<&str>,
+    fields: &[CardField],
+    other: &str,
+) -> Result<bool, ApiError> {
+    let (Some(issuer), Some(machine)) = (issuer, field(fields, "Machine")) else {
+        return Ok(false);
+    };
+    // The issuer index orders equal keys by rowid. Read at most 12 prior cards;
+    // pending and denied requests are signals, not evidence of a grant.
+    let rows = sqlx::query_scalar::<_, String>(
+        "SELECT fields_json FROM (
+             SELECT fields_json, created_at FROM requests
+             WHERE created_by_issuer_token_id=? ORDER BY rowid DESC LIMIT 12
+         ) WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 day')",
+    )
+    .bind(issuer)
+    .fetch_all(db)
+    .await?;
+    for json in rows {
+        let Ok(prior) = serde_json::from_str::<Vec<CardField>>(&json) else {
+            continue;
+        };
+        if field(&prior, "Machine") == Some(machine)
+            && field(&prior, "Project") == field(fields, "Project")
+            && field(&prior, "Account") == field(fields, "Account")
+            && field(&prior, "Target").is_some_and(|v| v.eq_ignore_ascii_case("guest"))
+            && field(&prior, "Capabilities").is_some_and(|v| v.eq_ignore_ascii_case(other))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}

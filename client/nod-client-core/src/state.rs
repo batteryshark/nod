@@ -472,6 +472,7 @@ mod tests {
             options: Vec::new(),
             request_digest: None,
             signing: None,
+            risk_advice: None,
         }
     }
 

@@ -224,6 +224,7 @@ fn request(id: &str) -> Request {
         options: vec![],
         request_digest: None,
         signing: None,
+        risk_advice: None,
     };
     request.request_digest =
         Some(nod_proto::request_digest_legacy_line_snapshot(&request).unwrap());

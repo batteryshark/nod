@@ -343,6 +343,7 @@ mod tests {
             options: vec![],
             private_recipients: false,
             signing: None,
+            risk_advice: None,
         }
     }
 

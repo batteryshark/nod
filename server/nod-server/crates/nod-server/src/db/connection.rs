@@ -39,6 +39,7 @@ async fn migrate_existing_databases(pool: &SqlitePool) -> anyhow::Result<()> {
     // request snapshots. The random salt is never included in device views.
     for (table, column, definition) in [
         ("requests", "answer_field_json", "TEXT"),
+        ("requests", "risk_advice_json", "TEXT"),
         ("push_deliveries", "lease_until", "INTEGER"),
         (
             "push_deliveries",

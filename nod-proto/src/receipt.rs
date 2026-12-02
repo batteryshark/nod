@@ -502,6 +502,7 @@ mod tests {
             ],
             request_digest: None,
             signing: None,
+            risk_advice: None,
         };
         stamp(&mut request);
         request

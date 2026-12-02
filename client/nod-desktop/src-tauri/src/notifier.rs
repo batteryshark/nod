@@ -139,6 +139,7 @@ mod tests {
             options,
             request_digest: Some("digest".to_string()),
             signing: None,
+            risk_advice: None,
         }
     }
 
