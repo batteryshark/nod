@@ -110,7 +110,8 @@ No newly demonstrated security defect was silently fixed. Existing boundary
 limits are made explicit: first matching pin wins; enrollment/revocation and
 nonce reuse are not looked up; expiry is signed content but not enforced
 against a clock here; server resolution time is unsigned and warning-only;
-option labels and delivery state are not signed decision authority.
+the returned decision's copied option_label and delivery state are not signed
+decision authority. Original request option labels are bound by its digest.
 Caller application authorization is separate from signature validity.
 
 These runs establish only the exercised synthetic behavior on this Linux SDK,

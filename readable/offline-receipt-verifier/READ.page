@@ -49,7 +49,7 @@ The default tolerance is ten minutes in either direction. At 10:12 the example i
 
 Neither mode checks whether the nonce was used before, whether the device is still enrolled or revoked, or whether the issuer has already acted on this receipt. No online state is available. The caller must maintain replay and revocation policy and decide which actors and choices authorize its action.
 
-Request expiry is bound into the digest, but this verifier does not independently reject an expired card. A signed timestamp is not a trusted hardware clock. Unsigned delivery metadata, including the option label and server resolution time, is not authenticated; a large resolution-time discrepancy produces a warning even in strict mode.
+Request expiry is bound into the digest, but this verifier does not independently reject an expired card. A signed timestamp is not a trusted hardware clock. The returned decision’s copied `option_label` and server resolution time are unsigned; use the saved request’s option label, which is bound by its digest. A large resolution-time discrepancy produces a warning even in strict mode.
 
 ## Use the checked piece
 The existing `nod-proto` crate owns the library API; `nod-verify` is its file-oriented command-line adapter. Both operate without a Nod service. Factory durable-code owns this candidate. It is a local branch, not a published release.

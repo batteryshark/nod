@@ -61,7 +61,7 @@ header small{letter-spacing:.07em}
 <p>For existing compatibility and errors too: <code>cargo test --locked --offline -p nod-proto -p nod-verify</code>.</p>
 <p>Owner: <b>Factory durable-code</b>. Local branch: <code>durable/offline-receipt-verifier</code>. Base: <code>db32f389ebedae973d85e17dbe15e72d9a7b4310</code>. No published release is claimed.</p>
 <h2>Minimal complete consumer</h2>
-<p>This example calls the real library; it is not another verification implementation. Its four argument positions are created response, decision, pins (<code>args[2]</code>) and clock (<code>args[3]</code>).</p>
+<p>This example calls the real library; it is not another verification implementation. Its four argument positions are created response, decision, pins (<code>args[2]</code>) and clock (<code>args[3]</code>). To copy the full <code>nod-proto/examples/verify_receipt.rs</code> into another project, also add <code>serde</code> with its <code>derive</code> feature and <code>serde_json</code> for file parsing. Use absolute fixture paths; the Markdown guide gives the dependency lines.</p>
 <figure class="code"><figcaption>verify_receipt.rs · main</figcaption><pre><span class="l" style="padding-left:4ch;text-indent:-4ch">fn main() <span>-&gt;</span> Result&lt;(), Box&lt;dyn Error&gt;&gt; {
 </span><span class="l" style="padding-left:8ch;text-indent:-4ch">let args: Vec&lt;String&gt; = env::args().skip(1).collect();
 </span><span class="l" style="padding-left:8ch;text-indent:-4ch">if args.len() != 4 {

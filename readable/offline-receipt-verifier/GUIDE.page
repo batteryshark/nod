@@ -35,6 +35,7 @@ Owner: **Factory durable-code**. Local branch: `durable/offline-receipt-verifier
 
 ## Minimal complete consumer
 This example calls the real library; it is not another verification implementation. Its four argument positions are created response, decision, pins (`args[2]`) and clock (`args[3]`).
+To copy the full `nod-proto/examples/verify_receipt.rs` into another project, also add `serde` with its `derive` feature and `serde_json` for file parsing. Use absolute fixture paths; the Markdown guide gives the dependency lines.
 @code ../../nod-proto/examples/verify_receipt.rs main head=14
 
 [Back to the illustrated explanation](READ.html).

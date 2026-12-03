@@ -141,7 +141,7 @@ header small{letter-spacing:.07em}
 </g></svg><figcaption>The same signature remains cryptographically valid eleven minutes later; the caller chooses the time policy.</figcaption></figure>
 <p>The default tolerance is ten minutes in either direction. At 10:12 the example is eleven minutes old. The library warns and still passes by default; <code>strict_time</code> makes that clock mismatch an error. A noncanonical but equivalent timestamp is normalized to millisecond UTC before rebuilding the signed bytes.</p>
 <p>Neither mode checks whether the nonce was used before, whether the device is still enrolled or revoked, or whether the issuer has already acted on this receipt. No online state is available. The caller must maintain replay and revocation policy and decide which actors and choices authorize its action.</p>
-<p>Request expiry is bound into the digest, but this verifier does not independently reject an expired card. A signed timestamp is not a trusted hardware clock. Unsigned delivery metadata, including the option label and server resolution time, is not authenticated; a large resolution-time discrepancy produces a warning even in strict mode.</p>
+<p>Request expiry is bound into the digest, but this verifier does not independently reject an expired card. A signed timestamp is not a trusted hardware clock. The returned decision’s copied <code>option_label</code> and server resolution time are unsigned; use the saved request’s option label, which is bound by its digest. A large resolution-time discrepancy produces a warning even in strict mode.</p>
 <h2>Use the checked piece</h2>
 <p>The existing <code>nod-proto</code> crate owns the library API; <code>nod-verify</code> is its file-oriented command-line adapter. Both operate without a Nod service. Factory durable-code owns this candidate. It is a local branch, not a published release.</p>
 <p>See the <a href="GUIDE.html">one-page dependency guide</a> for the dependency, runnable consumer, inputs and error handling. The <a href="/kit/nod-map/MAP.html">Nod map</a> explains the surrounding system.</p>
@@ -361,7 +361,8 @@ No newly demonstrated security defect was silently fixed. Existing boundary
 limits are made explicit: first matching pin wins; enrollment/revocation and
 nonce reuse are not looked up; expiry is signed content but not enforced
 against a clock here; server resolution time is unsigned and warning-only;
-option labels and delivery state are not signed decision authority.
+the returned decision&#x27;s copied option_label and delivery state are not signed
+decision authority. Original request option labels are bound by its digest.
 Caller application authorization is separate from signature validity.
 
 These runs establish only the exercised synthetic behavior on this Linux SDK,

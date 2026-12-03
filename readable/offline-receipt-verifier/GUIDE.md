@@ -33,6 +33,9 @@ The complete file-reading consumer is
 `nod-proto/examples/verify_receipt.rs`. It accepts a create-response envelope,
 a bare decision, caller-owned pins JSON and an RFC3339 clock. It uses only
 the actual library, not the CLI or another verifier implementation.
+To copy that file into another project's `src/main.rs`, also add
+`serde = { version = "1", features = ["derive"] }` and `serde_json = "1"`
+for its file parsing. Run it with absolute fixture paths.
 
 From this Nod checkout, with Rust/Cargo available and dependencies cached:
 
