@@ -1,5 +1,5 @@
 use chrono::Utc;
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{Sqlite, SqliteConnection, Transaction};
 
 use super::read::get_request_on;
 use crate::{
@@ -21,32 +21,30 @@ pub struct DecisionSubmission<'a> {
 }
 
 pub async fn record_decision(
-    pool: &SqlitePool,
+    transaction: &mut Transaction<'_, Sqlite>,
     submission: DecisionSubmission<'_>,
 ) -> Result<DecisionRequest, ApiError> {
     let request_id = submission.request_id;
-    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let request = get_request_on(&mut transaction, request_id).await?;
+    let request = get_request_on(transaction, request_id).await?;
 
     validate_value_submission(&request, &submission)?;
-    authorize_deciding_actor(&mut transaction, &request, &submission).await?;
+    authorize_deciding_actor(transaction, &request, &submission).await?;
     let option = pending_option(&request, submission.option_id)?;
     let decision =
-        verify_decision_and_claim_nonce(&mut transaction, &request, option, submission).await?;
+        verify_decision_and_claim_nonce(transaction, &request, option, submission).await?;
 
     match request.decision_resolution {
-        DecisionResolution::PerUser => record_recipient_answer(&mut transaction, &decision).await?,
-        DecisionResolution::Shared => resolve_shared_request(&mut transaction, &decision).await?,
+        DecisionResolution::PerUser => record_recipient_answer(transaction, &decision).await?,
+        DecisionResolution::Shared => resolve_shared_request(transaction, &decision).await?,
     }
-    let updated = get_request_on(&mut transaction, request_id).await?;
+    let updated = get_request_on(transaction, request_id).await?;
     crate::db::lifecycle::append_lifecycle_on(
-        &mut transaction,
+        transaction,
         &updated,
         "nod.answer.recorded",
         Some(&decision),
     )
     .await?;
-    transaction.commit().await?;
     Ok(updated)
 }
 
@@ -395,20 +393,23 @@ mod tests {
         config.database_url = format!("sqlite://{}", directory.path().join("nod.sqlite").display());
         config.data_dir = directory.path().to_path_buf();
         let pool = crate::db::connect(&config).await.unwrap();
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         let created = crate::db::create_request(
-            &pool,
+            &mut tx,
             serde_json::from_value(serde_json::json!({"title":"Expired"})).unwrap(),
             crate::db::CreateRequestMetadata::default(),
         )
         .await
         .unwrap();
+        tx.commit().await.unwrap();
         sqlx::query("UPDATE requests SET expires_at='2000-01-01T00:00:00.000Z' WHERE id=?")
             .bind(&created.request_id)
             .execute(&pool)
             .await
             .unwrap();
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         let result = record_decision(
-            &pool,
+            &mut tx,
             DecisionSubmission {
                 request_id: &created.request_id,
                 option_id: "dismiss",
@@ -419,6 +420,7 @@ mod tests {
         )
         .await;
         assert!(matches!(result, Err(ApiError::Conflict(_))));
+        tx.rollback().await.unwrap();
         sqlx::raw_sql("CREATE TRIGGER fail_expiry BEFORE INSERT ON lifecycle_events WHEN NEW.kind='nod.request.expired' BEGIN SELECT RAISE(ABORT,'injected'); END;")
             .execute(&pool).await.unwrap();
         assert!(crate::db::expire_due_requests(&pool).await.is_err());

@@ -1,5 +1,5 @@
 use sha2::{Digest, Sha256};
-use sqlx::{Row, SqliteConnection, SqlitePool};
+use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
 
 use super::read::get_request_on;
 use crate::{
@@ -24,35 +24,33 @@ pub struct CreateRequestMetadata<'a> {
 }
 
 pub async fn create_request(
-    pool: &SqlitePool,
+    transaction: &mut Transaction<'_, Sqlite>,
     req: CreateDecisionRequest,
     metadata: CreateRequestMetadata<'_>,
 ) -> Result<CreatedDecisionRequest, ApiError> {
     validate_request(&req)?;
     validate_options(&req.options)?;
     let retry = IdempotencyBinding::for_request(&req, &metadata)?;
-    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
     let (request, deduped) = if let Some(exact) =
-        retry.find_exact(&mut transaction, &req.channel_id).await?
+        retry.find_exact(transaction, &req.channel_id).await?
     {
         (exact, true)
     } else {
         let recipients =
-            resolve_request_recipients(&mut transaction, &req.channel_id, req.recipients.as_ref())
+            resolve_request_recipients(transaction, &req.channel_id, req.recipients.as_ref())
                 .await?;
         if let Some(pending) =
-            reusable_pending_request(&mut transaction, &req, &recipients, metadata.origin).await?
+            reusable_pending_request(transaction, &req, &recipients, metadata.origin).await?
         {
-            retry.bind(&mut transaction, &req.channel_id, &pending.id)
+            retry.bind(transaction, &req.channel_id, &pending.id)
                 .await?;
             (pending, true)
         } else {
             let fresh =
-                insert_new_request(&mut transaction, req, &metadata, &recipients, &retry).await?;
+                insert_new_request(transaction, req, &metadata, &recipients, &retry).await?;
             (fresh, false)
         }
     };
-    transaction.commit().await?;
     Ok(CreatedDecisionRequest {
         request_id: request.id.clone(),
         request,

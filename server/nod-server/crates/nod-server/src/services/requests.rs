@@ -25,7 +25,9 @@ pub(crate) async fn create(
         state.config.callback_allowed_origins.as_deref(),
         request.callback_url.as_deref(),
     )?;
-    let response = db::create_request(&state.pool, request, metadata).await?;
+    let response = state.request_writer.run(&state.pool, async move |tx| {
+        db::create_request(tx, request, metadata).await
+    }).await?;
     if response.deduped {
         state
             .audit
@@ -61,17 +63,19 @@ pub(crate) async fn record_decision(
     // The canonical request drives audit and fanout: a shared resolution must
     // reach every recipient, so nothing here may see a per-user projection.
     // Callback obligations are frozen and queued in this DB transaction, not spawned here.
-    let request = db::record_decision(
-        &state.pool,
-        db::DecisionSubmission {
-            request_id,
-            option_id,
-            actor_device: Some(device),
-            actor_user_id: Some(&device.user_id),
-            decision,
-        },
-    )
-    .await?;
+    let request = state.request_writer.run(&state.pool, async move |tx| {
+        db::record_decision(
+            tx,
+            db::DecisionSubmission {
+                request_id,
+                option_id,
+                actor_device: Some(device),
+                actor_user_id: Some(&device.user_id),
+                decision,
+            },
+        )
+        .await
+    }).await?;
     state.audit.record("decision.recorded", &request).await;
     let envelope = if request.decision_resolution == crate::models::DecisionResolution::PerUser {
         sync::request_for_users("resolved", &request, vec![device.user_id.clone()])
