@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 440" role="img" aria-label="Issuer saves request and trusted public key; server delivers card and signed answer">
+<rect width="340" height="440" rx="12" fill="#edf3f7"/>
+<g font-family="sans-serif" font-size="16" fill="#172d3c" text-anchor="middle">
+<rect x="16" y="16" width="308" height="88" rx="8" fill="#d6eada"/>
+<text x="170" y="42" font-weight="bold">Issuer: deployment program</text>
+<text x="170" y="67">Keep #42: promote build 17</text>
+<text x="170" y="90">Keep trusted phone public key</text>
+<path d="M170 108v37m-6-8 6 8 6-8" fill="none" stroke="#315873" stroke-width="2"/>
+<text x="247" y="132">create card</text>
+<rect x="55" y="150" width="230" height="56" rx="8" fill="#d8e5ef"/>
+<text x="170" y="184">Server: store and deliver</text>
+<path d="M170 210v40m-6-8 6 8 6-8" fill="none" stroke="#315873" stroke-width="2"/>
+<text x="247" y="235">show card</text>
+<rect x="16" y="256" width="308" height="76" rx="8" fill="#d6eada"/>
+<text x="170" y="282" font-weight="bold">Alice's phone</text>
+<text x="170" y="308">Private key signs Approve</text>
+<path d="M45 338v38h250m-8-6 8 6-8 6" fill="none" stroke="#315873" stroke-width="2"/>
+<text x="170" y="363">signed answer via server</text>
+<text x="170" y="408" font-weight="bold">Issuer checks saved facts offline</text>
+</g></svg>

@@ -1,0 +1,68 @@
+# Did the phone approve build 17?
+kicker: NOD · CHECK AN ANSWER WITHOUT ASKING THE SERVER
+Your deployment program asked Alice “Deploy this release?” The card said “Promote build 17.” Nod carries the question to her phone and brings back Approve. Before deploying, your program needs to distinguish her signed answer from a server changing the build number or inventing a yes.
+
+This page follows one synthetic card, #42. Its saved signature is checked by the real offline verifier, with a fixed clock and public test keys. No server or private key is needed to replay the check.
+
+## Keep two things before the answer arrives
+@image pictures/parties.svg The issuer keeps the question it intended to ask and a public key it already trusts.
+
+The **issuer** is the program asking the question. The **server** stores and delivers cards and answers. The **device**, here Alice's phone, holds a private signing key. A **receipt** is the returned decision together with its signature record: evidence that can be checked later.
+
+When creating #42, the issuer saves the returned request, including its signing context, and checks that it matches its intended question. A request number alone cannot distinguish build 17 from build 18.
+
+Separately, the caller records the phone's public key through a trusted enrollment path. This is **pinning**: deciding which key counts before checking the answer. The private half stays on the device. Taking a fresh public key from the same server response as the receipt would let a dishonest server supply both a forged answer and a key that accepts it.
+
+## Sign the choice and the question together
+@image pictures/signed.svg A digest binds the card content; the signed decision binds that digest to Approve and to this device.
+
+At 10:01 UTC on 2 December 2026, the example phone signs Approve for #42. A **digest** is a fixed-length fingerprint of encoded content. Here it covers the title, body, fields, links, options, expiry and other request content. The current encoder binds a salted recipients commitment, rather than the server's changeable delivery view of the recipient list.
+
+The signed bytes contain the request id and digest, option id and kind, user id, device id, key id, nonce and signed time. Ordinary cards bind a hash of free text; value-answer cards bind their typed answer and normalized text. A **nonce** distinguishes a signing event; including it does not itself prevent replay.
+
+The phone uses P-256 ECDSA with SHA-256. The encoding fixes field order, separators and timestamp spelling so independent implementations agree on the same bytes. A digest alone is not proof of who approved; the signature and trusted key provide that link.
+
+## Check locally, in order
+@image pictures/check.svg Each refusal stops the check. The verifier does not make a network call.
+
+The caller supplies the saved request, returned decision, trusted pins and its own clock. First the verifier requires a signature with the supported algorithm and matching request id. It recomputes candidate request digests from the saved content instead of trusting the digest written on the receipt.
+
+Next it checks that the choice exists and has the expected kind. It finds the first pin matching user id and key id; an optional pinned device id must also match. Callers should keep this list unambiguous and current.
+
+It parses the signed time, rebuilds the canonical decision bytes and requires them to equal the server's recorded signing payload. Only then does it check the signature using the **pinned** public key. The server's attached public key and its `verified` flag are ignored.
+
+Finally it compares signed time with the caller's clock. A pass returns the actor, choice, digest encoder, signed time and any warnings. It does not run the deployment.
+
+## Change one thing and see where it stops
+@image pictures/changes.svg Each row starts again from the original #42 receipt, not from the previous change.
+
+With the correct pin and the clock at 10:01, #42 passes: **alice/phone signed approve**. Change the saved body to “Promote build 18” and digest matching fails. Change the returned choice to Reject, or alter the recorded payload or nonce, and the rebuilt bytes no longer match.
+
+Keep the original receipt but substitute another valid pinned public key: the signature fails. Replace only the key attached by the server, and even set its `verified` flag to false: the original receipt still passes. Those fields are not authority.
+
+A server that rewrites the recorded payload as well cannot solve the last step without a signature from the pinned key. These checks establish what that key signed, not who was holding the phone or whether that person understood the card.
+
+## A valid signature is not permission forever
+@image pictures/time.svg The same signature remains cryptographically valid eleven minutes later; the caller chooses the time policy.
+
+The default tolerance is ten minutes in either direction. At 10:12 the example is eleven minutes old. The library warns and still passes by default; `strict_time` makes that clock mismatch an error. A noncanonical but equivalent timestamp is normalized to millisecond UTC before rebuilding the signed bytes.
+
+Neither mode checks whether the nonce was used before, whether the device is still enrolled or revoked, or whether the issuer has already acted on this receipt. No online state is available. The caller must maintain replay and revocation policy and decide which actors and choices authorize its action.
+
+Request expiry is bound into the digest, but this verifier does not independently reject an expired card. A signed timestamp is not a trusted hardware clock. Unsigned delivery metadata, including the option label and server resolution time, is not authenticated; a large resolution-time discrepancy produces a warning even in strict mode.
+
+## Use the checked piece
+The existing `nod-proto` crate owns the library API; `nod-verify` is its file-oriented command-line adapter. Both operate without a Nod service. Factory durable-code owns this candidate. It is a local branch, not a published release.
+
+See the [one-page dependency guide](GUIDE.html) for the dependency, runnable consumer, inputs and error handling. The [Nod map](/kit/nod-map/MAP.html) explains the surrounding system.
+
+## Code, after the example
+The reading problem was that timestamp normalization and payload-version encoding sat between pin selection and signature verification. The main check now names that operation, leaving the payload comparison and pinned-key signature check together. The helper keeps the same parsing and error order.
+
+@before before/receipt.rs 263-303 head=10
+@after ../../nod-proto/src/receipt.rs 264-276
+@code ../../nod-proto/src/receipt.rs rebuild_receipt_payload head=18
+
+Current and legacy encoders are distinguished by the recomputed digest, not just the version tag: tags overlap across historical formats. Ordinary cards retain line-snapshot and structured compatibility; value cards accept only value encoders. This cleanup changes neither those rules nor the public API.
+
+@full NOTES.md Source trace, paired checks and observation limits

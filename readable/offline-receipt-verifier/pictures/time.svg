@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 340" role="img" aria-label="At eleven minutes old the receipt warns by default and fails strict time; replay and enrollment need caller policy">
+<rect width="340" height="340" rx="12" fill="#edf3f7"/>
+<g font-family="sans-serif" font-size="16" fill="#172d3c" text-anchor="middle">
+<text x="170" y="30" font-weight="bold">Signed at 10:01 UTC</text>
+<path d="M30 67h280m-8-6 8 6-8 6" fill="none" stroke="#315873" stroke-width="2"/>
+<text x="56" y="58">10:01</text><text x="268" y="58">10:12</text>
+<text x="170" y="98">11 minutes &gt; 10-minute tolerance</text>
+<rect x="16" y="119" width="308" height="73" rx="8" fill="#fff0cc"/>
+<text x="170" y="147">Default: PASS + warning</text><text x="170" y="175">Strict time: REFUSE</text>
+<text x="170" y="224" font-weight="bold">Still outside this check</text>
+<text x="170" y="252">Has this nonce been used?</text>
+<text x="170" y="278">Is the phone still enrolled?</text>
+<text x="170" y="309">Caller owns both decisions</text>
+</g></svg>

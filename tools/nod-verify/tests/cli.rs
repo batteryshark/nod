@@ -269,6 +269,155 @@ fn base_args<'a>(request: &'a str, decision: &'a str, keys: &'a str) -> Vec<&'a 
     ]
 }
 
+/// Saved synthetic signatures make this check independent of randomness and
+/// wall time. No private key is needed or retained.
+#[test]
+fn fixed_offline_receipt_contract() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, value: &Value| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
+        path.display().to_string()
+    };
+    let created: Value =
+        serde_json::from_str(include_str!("fixtures/offline/created.json")).unwrap();
+    let decision: Value =
+        serde_json::from_str(include_str!("fixtures/offline/decision.json")).unwrap();
+    let pins: Value = serde_json::from_str(include_str!("fixtures/offline/keys.json")).unwrap();
+    let other: Value =
+        serde_json::from_str(include_str!("fixtures/offline/other-keys.json")).unwrap();
+    let request = write("created.json", &created);
+    let receipt = write("decision.json", &decision);
+    let keys = write("keys.json", &pins);
+    let check = |request: &str, receipt: &str, keys: &str, later: bool, strict: bool| {
+        let mut args = vec![
+            "--request",
+            request,
+            "--decision",
+            receipt,
+            "--keys",
+            keys,
+            "--now",
+            if later {
+                "2026-12-02T10:12:00Z"
+            } else {
+                "2026-12-02T10:01:00Z"
+            },
+        ];
+        if strict {
+            args.push("--strict-time");
+        }
+        run(&args)
+    };
+    let (code, passed) = check(&request, &receipt, &keys, false, false);
+    assert_eq!(code, 0);
+    assert_eq!(
+        passed,
+        json!({
+            "ok": true, "request_id": "42", "user_id": "alice",
+            "device_id": "phone", "key_id": "phone-key",
+            "option_id": "approve", "option_kind": "approve",
+            "request_digest": "0ae7b94c648cfff1aca019fba36ee8dcad393e56558156c3800e3d720a7cc771",
+            "digest_encoder": "structured", "digest_version": "nod-request-v1",
+            "signed_at": "2026-12-02T10:01:00.000Z", "warnings": [],
+        })
+    );
+
+    // The server's attached key and verified flag confer no authority.
+    let mut attached = decision.clone();
+    attached["signature"]["public_key"] = other["keys"][0]["public_key"].clone();
+    attached["signature"]["verified"] = json!(false);
+    let attached = write("attached.json", &attached);
+    assert_eq!(
+        check(&request, &attached, &keys, false, false),
+        (0, passed.clone())
+    );
+    let wrong_keys = write("wrong-keys.json", &other);
+    let (code, failed) = check(&request, &receipt, &wrong_keys, false, false);
+    assert_eq!(code, 1);
+    assert_eq!(failed["stage"], "verification");
+    assert!(failed["error"]
+        .as_str()
+        .unwrap()
+        .starts_with("signature does not verify under the pinned key:"));
+
+    let mut altered = created.clone();
+    altered["request"]["body_markdown"] = json!("Promote build 18.");
+    let altered = write("altered.json", &altered);
+    let (code, failed) = check(&altered, &receipt, &keys, false, false);
+    assert_eq!(code, 1);
+    assert!(failed["error"]
+        .as_str()
+        .unwrap()
+        .starts_with("signature request_digest"));
+
+    for change in ["choice", "recorded-payload", "nonce"] {
+        let mut altered = decision.clone();
+        match change {
+            "choice" => {
+                altered["option_id"] = json!("reject");
+                altered["option_kind"] = json!("reject");
+            }
+            "recorded-payload" => altered["signature"]["signing_payload"] = json!("forged"),
+            _ => altered["signature"]["nonce"] = json!("different"),
+        }
+        let altered = write("altered-decision.json", &altered);
+        assert_eq!(
+            check(&request, &altered, &keys, false, false),
+            (
+                1,
+                json!({
+                    "ok": false, "stage": "verification",
+                    "error": "recorded signing_payload differs from the payload rebuilt from the decision",
+                })
+            )
+        );
+    }
+    // Parse time before payload-version errors; algorithm before request id.
+    let mut malformed = decision.clone();
+    malformed["signature"]["signed_at"] = json!("bad-time");
+    malformed["signature"]["payload_version"] = json!("unknown");
+    let malformed = write("malformed.json", &malformed);
+    assert_eq!(
+        check(&request, &malformed, &keys, false, false),
+        (
+            1,
+            json!({
+                "ok": false, "stage": "verification",
+                "error": "signed_at \"bad-time\" is not an RFC 3339 timestamp",
+            })
+        )
+    );
+    let mut malformed = decision.clone();
+    malformed["signature"]["algorithm"] = json!("unknown");
+    malformed["request_id"] = json!("another-request");
+    let malformed = write("malformed.json", &malformed);
+    assert_eq!(
+        check(&request, &malformed, &keys, false, false),
+        (
+            1,
+            json!({
+                "ok": false, "stage": "verification",
+                "error": "unsupported signature algorithm \"unknown\"",
+            })
+        )
+    );
+    let mut canonical = decision.clone();
+    canonical["signature"]["signed_at"] = json!("2026-12-02T11:01:00+01:00");
+    let canonical = write("canonical.json", &canonical);
+    assert_eq!(
+        check(&request, &canonical, &keys, false, false),
+        (0, passed)
+    );
+
+    let (code, warning) = check(&request, &receipt, &keys, true, false);
+    assert_eq!(code, 0);
+    assert_eq!(warning["warnings"].as_array().unwrap().len(), 1);
+    let (code, failed) = check(&request, &receipt, &keys, true, true);
+    assert_eq!(code, 1);
+    assert_eq!(failed["error"], warning["warnings"][0]);
+}
+
 #[test]
 fn passes_on_a_decision_view_and_reports_the_facts() {
     let fx = Fixture::new();

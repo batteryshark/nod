@@ -201,7 +201,8 @@ pub enum ReceiptError {
 /// See the module documentation for what a pass means. The check order is:
 /// signature presence and algorithm, request id, request digest recomputed
 /// from `request`, option membership and kind, actor and pinned key lookup,
-/// canonical payload equality, P-256 verification, then `signed_at`.
+/// timestamp parsing, canonical payload equality, P-256 verification, then
+/// clock tolerance.
 pub fn verify_decision_receipt(
     input: ReceiptVerificationInput<'_>,
 ) -> Result<VerifiedReceipt, ReceiptError> {
@@ -260,42 +261,14 @@ pub fn verify_decision_receipt(
         }
     }
 
-    let signed_at = DateTime::parse_from_rfc3339(&signature.signed_at)
-        .map_err(|_| ReceiptError::InvalidSignedAt(signature.signed_at.clone()))?
-        .with_timezone(&Utc);
-    // The server canonicalises signed_at to millisecond UTC before building
-    // the payload; mirror that so a non-canonical submission still rebuilds.
-    let canonical_signed_at = signed_at.to_rfc3339_opts(SecondsFormat::Millis, true);
-    let payload_input = DecisionSigningInput {
-        request_id: &decision.request_id,
-        request_digest: &request_digest,
-        option_id: &decision.option_id,
-        option_kind: &decision.option_kind,
+    let (rebuilt, signed_at) = rebuild_receipt_payload(
+        request,
+        decision,
+        signature,
+        &request_digest,
         user_id,
         device_id,
-        key_id: &signature.key_id,
-        nonce: &signature.nonce,
-        signed_at: &canonical_signed_at,
-        text: decision.text.as_deref(),
-    };
-    let rebuilt = match signature.payload_version.as_deref() {
-        None => {
-            if decision.answer_value.is_some() || request.answer_field.is_some() {
-                return Err(ReceiptError::UnexpectedAnswerValue);
-            }
-            decision_signing_payload(payload_input)
-        }
-        Some(VALUE_DECISION_PAYLOAD_VERSION) => {
-            let answer = decision
-                .answer_value
-                .as_ref()
-                .ok_or(ReceiptError::MissingAnswerValue)?;
-            decision_signing_payload_v2(payload_input, answer).map_err(ReceiptError::Payload)?
-        }
-        Some(other) => {
-            return Err(ReceiptError::UnsupportedPayloadVersion(other.to_string()));
-        }
-    };
+    )?;
     if rebuilt != signature.signing_payload {
         return Err(ReceiptError::SigningPayloadMismatch);
     }
@@ -338,6 +311,53 @@ pub fn verify_decision_receipt(
         signed_at,
         warnings,
     })
+}
+
+fn rebuild_receipt_payload(
+    request: &Request,
+    decision: &Decision,
+    signature: &DecisionSignatureRecord,
+    request_digest: &str,
+    user_id: &str,
+    device_id: &str,
+) -> Result<(String, DateTime<Utc>), ReceiptError> {
+    let signed_at = DateTime::parse_from_rfc3339(&signature.signed_at)
+        .map_err(|_| ReceiptError::InvalidSignedAt(signature.signed_at.clone()))?
+        .with_timezone(&Utc);
+    // The server canonicalises signed_at to millisecond UTC before building
+    // the payload; mirror that so a non-canonical submission still rebuilds.
+    let canonical_signed_at = signed_at.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let payload_input = DecisionSigningInput {
+        request_id: &decision.request_id,
+        request_digest,
+        option_id: &decision.option_id,
+        option_kind: &decision.option_kind,
+        user_id,
+        device_id,
+        key_id: &signature.key_id,
+        nonce: &signature.nonce,
+        signed_at: &canonical_signed_at,
+        text: decision.text.as_deref(),
+    };
+    let rebuilt = match signature.payload_version.as_deref() {
+        None => {
+            if decision.answer_value.is_some() || request.answer_field.is_some() {
+                return Err(ReceiptError::UnexpectedAnswerValue);
+            }
+            decision_signing_payload(payload_input)
+        }
+        Some(VALUE_DECISION_PAYLOAD_VERSION) => {
+            let answer = decision
+                .answer_value
+                .as_ref()
+                .ok_or(ReceiptError::MissingAnswerValue)?;
+            decision_signing_payload_v2(payload_input, answer).map_err(ReceiptError::Payload)?
+        }
+        Some(other) => {
+            return Err(ReceiptError::UnsupportedPayloadVersion(other.to_string()));
+        }
+    };
+    Ok((rebuilt, signed_at))
 }
 
 /// Recompute every digest the created request can legitimately have been

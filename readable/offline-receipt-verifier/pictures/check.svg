@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 450" role="img" aria-label="Offline verification stages stop at the first error">
+<rect width="340" height="450" rx="12" fill="#edf3f7"/>
+<g font-family="sans-serif" font-size="16" fill="#172d3c" text-anchor="middle">
+<text x="170" y="29" font-weight="bold">Saved request + receipt + pins + clock</text>
+<g fill="#d8e5ef"><rect x="16" y="47" width="308" height="53" rx="8"/><rect x="16" y="120" width="308" height="53" rx="8"/><rect x="16" y="193" width="308" height="53" rx="8"/><rect x="16" y="266" width="308" height="53" rx="8"/><rect x="16" y="339" width="308" height="53" rx="8"/></g>
+<text x="170" y="69">1. Signature, algorithm, request id</text><text x="170" y="90">Recompute the card digest</text>
+<text x="170" y="142">2. Check choice and kind</text><text x="170" y="163">Find caller-trusted pin</text>
+<text x="170" y="215">3. Parse time, rebuild bytes</text><text x="170" y="236">Compare with recorded payload</text>
+<text x="170" y="288">4. Check P-256 signature</text><text x="170" y="309">Use pinned key, not attached key</text>
+<text x="170" y="361">5. Apply clock tolerance</text><text x="170" y="382">Return facts and warnings</text>
+<path d="M170 102v15m-5-6 5 6 5-6 M170 175v15m-5-6 5 6 5-6 M170 248v15m-5-6 5 6 5-6 M170 321v15m-5-6 5 6 5-6" fill="none" stroke="#315873" stroke-width="2"/>
+<text x="170" y="425" font-weight="bold">First error → stop, no action taken</text>
+</g></svg>

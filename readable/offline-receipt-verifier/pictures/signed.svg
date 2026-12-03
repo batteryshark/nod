@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 440" role="img" aria-label="Card digest and decision facts become canonical signed bytes">
+<rect width="340" height="440" rx="12" fill="#edf3f7"/>
+<g font-family="sans-serif" font-size="16" fill="#172d3c" text-anchor="middle">
+<rect x="16" y="16" width="308" height="93" rx="8" fill="#d8e5ef"/>
+<text x="170" y="43" font-weight="bold">#42: Promote build 17</text>
+<text x="170" y="68">words · options · expiry · links</text>
+<text x="170" y="92">+ recipients commitment</text>
+<path d="M170 112v28m-6-8 6 8 6-8" fill="none" stroke="#315873" stroke-width="2"/>
+<text x="170" y="165" font-weight="bold">request digest: 0ae7…c771</text>
+<path d="M170 176v27m-6-8 6 8 6-8" fill="none" stroke="#315873" stroke-width="2"/>
+<rect x="16" y="210" width="308" height="114" rx="8" fill="#d6eada"/>
+<text x="170" y="236" font-weight="bold">Decision bytes include</text>
+<text x="170" y="261">#42 + digest + Approve</text>
+<text x="170" y="286">alice / phone / phone-key</text>
+<text x="170" y="311">nonce + 10:01 + text hash</text>
+<path d="M170 328v29m-6-8 6 8 6-8" fill="none" stroke="#315873" stroke-width="2"/>
+<text x="170" y="382" font-weight="bold">Phone private key → signature</text>
+<text x="170" y="411">Value cards also bind their answer</text>
+</g></svg>

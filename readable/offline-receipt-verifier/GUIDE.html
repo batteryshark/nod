@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Use the offline verifier</title>
+<style>
+:root{color-scheme:light dark;--paper:#fffdf7;--ink:#202523;--line:#b7bdb7;--code:#edf2ed;--link:#00594d;--old:#8a6d3b}
+@media(prefers-color-scheme:dark){:root{--paper:#15201e;--ink:#eff4eb;--line:#667570;--code:#1d2d29;--link:#9ee6c5;--old:#d9b36c}}
+*{box-sizing:border-box}
+html{background:var(--paper);color:var(--ink);font:17px/1.55 system-ui,sans-serif}
+body{max-width:44rem;margin:auto;padding:1rem clamp(.85rem,4vw,2rem) 4rem}
+h1{font-size:2.1rem;line-height:1.09;margin:.2em 0}
+h3{font-size:1.08rem;line-height:1.25;margin:1.3rem 0 .4rem}
+h2{font-size:1.35rem;line-height:1.2;margin:1.8rem 0 .55rem}
+p{margin:.7rem 0}
+ul{padding-left:1.2rem}
+a{color:var(--link);text-underline-offset:.18em}
+pre,code{font:.88em/1.5 ui-monospace,monospace}
+pre{font-size:.8em}
+.l{display:block}
+.l span{white-space:nowrap}
+pre{margin:0;padding:.8rem;background:var(--code);border-left:3px solid var(--line);white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
+code{overflow-wrap:anywhere}
+figure{margin:.9rem 0}
+table{width:100%;border-collapse:collapse;margin:.9rem 0;font-size:.85rem;line-height:1.35}
+th,td{padding:.3rem .6rem .3rem 0;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+td,td code{overflow-wrap:break-word}
+td:last-child,td:last-child code{overflow-wrap:anywhere}
+td.n{white-space:nowrap}
+table.wide{font-size:.78rem}
+table.wide th,table.wide td{padding-right:.45rem}
+th:last-child,td:last-child{padding-right:0}
+figcaption{font-size:.8rem;letter-spacing:.05em;padding:.25rem 0}
+figure.before pre{border-left-color:var(--old)}
+figure.before figcaption b{color:var(--old)}
+figure.after pre{border-left-color:var(--link)}
+figure.after figcaption b{color:var(--link)}
+figure img{display:block;width:100%;height:auto;border:1px solid var(--line)}
+figure svg{display:block;width:100%;height:auto;border:1px solid var(--line)}
+summary{cursor:pointer;padding:.6rem 0;font-weight:650}
+details{border-bottom:1px solid var(--line)}
+header small{letter-spacing:.07em}
+</style></head><body>
+<header><small>DEPENDENCY GUIDE · FACTORY DURABLE-CODE</small><h1>Use the offline verifier</h1></header>
+<p>Depend directly on the existing <code>nod-proto</code> crate, not a new verifier. This is an unpushed local candidate under AGPL-3.0-only; check the license before adoption.</p>
+<h2>Add the dependency</h2>
+<p>In your project's Cargo dependencies: <code>nod-proto = { path = "/home/factory/work/durable-code/nod-promotion/project/nod-proto" }</code>. Add <code>chrono = "0.4"</code> for your clock. The full copyable <a href="GUIDE.md">Markdown guide</a> includes the manifest and call.</p>
+<p>After principal approval and chief's push, use the repository URL <code>https://github.com/batteryshark/nod</code> and an exact chief-approved pushed <code>rev</code>, not a floating branch or an invented release.</p>
+<h2>Run a real consumer</h2>
+<p>From this Nod checkout, set <code>F=tools/nod-verify/tests/fixtures/offline</code>.</p>
+<p>Run <code>cargo run --locked --offline -p nod-proto --example verify_receipt -- "$F/created.json" "$F/decision.json" "$F/keys.json" 2026-12-02T10:01:00Z</code>.</p>
+<p>It prints <b>42: alice/phone signed approve</b>. Substitute <code>other-keys.json</code> for <code>keys.json</code> and it refuses, exit 1. The fixtures are public synthetic evidence, not real trust pins. Cargo needs cached dependencies; receipt execution needs no network.</p>
+<h2>Supply the trust, not just the files</h2>
+<p>Keep the create-response request after checking its content against your intended question. Supply the returned decision, a current and unambiguous list of trusted <code>PinnedKey</code> values, and your own clock.</p>
+<p>A pin names user id, key id, optional device id, and the base64url-no-padding uncompressed SEC1 P-256 public key. The first user/key-id match wins. Record pins through trusted enrollment, never from the receipt's attached key.</p>
+<p>Choose <code>strict_time</code> and tolerance. Enforce expected actor and choice, authorization, replay prevention, revocation and action state yourself. The verifier does not independently enforce request expiry or current enrollment.</p>
+<h2>Handle the result</h2>
+<p>Import <code>nod_proto::{verify_decision_receipt, ReceiptVerificationInput, PinnedKey}</code>. The function returns <code>Result&lt;VerifiedReceipt, ReceiptError&gt;</code>. A refusal is not permission to act. A pass returns signed facts and warnings, not an instruction to deploy; inspect both before applying your policy.</p>
+<p>The file-oriented <code>nod-verify</code> CLI adds input envelopes and expected-user/option checks. Its one-line JSON uses exit 0 for pass, 1 for refusal, 2 for input error. The small library example uses exit 1 for all failures.</p>
+<h2>Rerun the fixed check</h2>
+<p>Run <code>cargo test --locked --offline -p nod-verify --test cli fixed_offline_receipt_contract -- --exact</code>.</p>
+<p>For existing compatibility and errors too: <code>cargo test --locked --offline -p nod-proto -p nod-verify</code>.</p>
+<p>Owner: <b>Factory durable-code</b>. Local branch: <code>durable/offline-receipt-verifier</code>. Base: <code>db32f389ebedae973d85e17dbe15e72d9a7b4310</code>. No published release is claimed.</p>
+<h2>Minimal complete consumer</h2>
+<p>This example calls the real library; it is not another verification implementation. Its four argument positions are created response, decision, pins (<code>args[2]</code>) and clock (<code>args[3]</code>).</p>
+<figure class="code"><figcaption>verify_receipt.rs · main</figcaption><pre><span class="l" style="padding-left:4ch;text-indent:-4ch">fn main() <span>-&gt;</span> Result&lt;(), Box&lt;dyn Error&gt;&gt; {
+</span><span class="l" style="padding-left:8ch;text-indent:-4ch">let args: Vec&lt;String&gt; = env::args().skip(1).collect();
+</span><span class="l" style="padding-left:8ch;text-indent:-4ch">if args.len() != 4 {
+</span><span class="l" style="padding-left:12ch;text-indent:-4ch">return Err(
+</span><span class="l" style="padding-left:16ch;text-indent:-4ch">&quot;usage: verify_receipt CREATED.json DECISION.json PINS.json NOW_RFC3339&quot;.into(),
+</span><span class="l" style="padding-left:12ch;text-indent:-4ch">);
+</span><span class="l" style="padding-left:8ch;text-indent:-4ch">}
+</span><span class="l" style="padding-left:8ch;text-indent:-4ch">let created: Created = serde_json::from_slice(&amp;fs::read(&amp;args[0])?)?;
+</span><span class="l" style="padding-left:8ch;text-indent:-4ch">let decision: Decision = serde_json::from_slice(&amp;fs::read(&amp;args[1])?)?;
+</span><span class="l" style="padding-left:8ch;text-indent:-4ch">let saved: SavedKeys = serde_json::from_slice(&amp;fs::read(&amp;args[2])?)?;
+</span><span class="l" style="padding-left:8ch;text-indent:-4ch">let pins: Vec&lt;PinnedKey&gt; = saved
+</span><span class="l" style="padding-left:12ch;text-indent:-4ch">.keys
+</span><span class="l" style="padding-left:12ch;text-indent:-4ch">.into_iter()
+</span><span class="l" style="padding-left:12ch;text-indent:-4ch">.map(|key| PinnedKey {
+</span></pre><details><summary>the other 32 lines of main</summary><pre><span class="l" style="padding-left:16ch;text-indent:-4ch">user_id: key.user_id,
+</span><span class="l" style="padding-left:16ch;text-indent:-4ch">device_id: key.device_id,
+</span><span class="l" style="padding-left:16ch;text-indent:-4ch">key_id: key.key_id,
+</span><span class="l" style="padding-left:16ch;text-indent:-4ch">public_key: key.public_key,
+</span><span class="l" style="padding-left:12ch;text-indent:-4ch">})
+</span><span class="l" style="padding-left:12ch;text-indent:-4ch">.collect();
+</span><span class="l" style="padding-left:8ch;text-indent:-4ch">let now: DateTime&lt;Utc&gt; = args[3].parse()?;
+</span><span class="l" style="padding-left:8ch;text-indent:-4ch">match verify_decision_receipt(ReceiptVerificationInput {
+</span><span class="l" style="padding-left:12ch;text-indent:-4ch">request: &amp;created.request,
+</span><span class="l" style="padding-left:12ch;text-indent:-4ch">decision: &amp;decision,
+</span><span class="l" style="padding-left:12ch;text-indent:-4ch">pinned_keys: &amp;pins,
+</span><span class="l" style="padding-left:12ch;text-indent:-4ch">now,
+</span><span class="l" style="padding-left:12ch;text-indent:-4ch">max_clock_skew: None,
+</span><span class="l" style="padding-left:12ch;text-indent:-4ch">strict_time: true,
+</span><span class="l" style="padding-left:8ch;text-indent:-4ch">}) {
+</span><span class="l" style="padding-left:12ch;text-indent:-4ch">Ok(receipt) =&gt; {
+</span><span class="l" style="padding-left:16ch;text-indent:-4ch">println!(
+</span><span class="l" style="padding-left:20ch;text-indent:-4ch">&quot;{}: {}/{} signed {}&quot;,
+</span><span class="l" style="padding-left:20ch;text-indent:-4ch">receipt.request_id, receipt.user_id, receipt.device_id, receipt.option_id
+</span><span class="l" style="padding-left:16ch;text-indent:-4ch">);
+</span><span class="l" style="padding-left:16ch;text-indent:-4ch">for warning in receipt.warnings {
+</span><span class="l" style="padding-left:20ch;text-indent:-4ch">eprintln!(&quot;warning: {warning}&quot;);
+</span><span class="l" style="padding-left:16ch;text-indent:-4ch">}
+</span><span class="l" style="padding-left:15ch;text-indent:-3ch">// The application still decides whether this actor and option suffice.
+</span><span class="l" style="padding-left:12ch;text-indent:-4ch">}
+</span><span class="l" style="padding-left:12ch;text-indent:-4ch">Err(error) =&gt; {
+</span><span class="l" style="padding-left:16ch;text-indent:-4ch">eprintln!(&quot;receipt refused: {error}&quot;);
+</span><span class="l" style="padding-left:16ch;text-indent:-4ch">process::exit(1);
+</span><span class="l" style="padding-left:12ch;text-indent:-4ch">}
+</span><span class="l" style="padding-left:8ch;text-indent:-4ch">}
+</span><span class="l" style="padding-left:8ch;text-indent:-4ch">Ok(())
+</span><span class="l" style="padding-left:4ch;text-indent:-4ch">}
+</span></pre></details></figure>
+<p><a href="READ.html">Back to the illustrated explanation</a>.</p>
+</body></html>

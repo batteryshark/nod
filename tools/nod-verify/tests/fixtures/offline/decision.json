@@ -1,0 +1,20 @@
+{
+  "actor_device_id": "phone",
+  "actor_user_id": "alice",
+  "option_id": "approve",
+  "option_kind": "approve",
+  "option_label": "Approve",
+  "request_id": "42",
+  "resolved_at": "2026-12-02T10:01:00.000Z",
+  "signature": {
+    "algorithm": "p256_ecdsa_sha256",
+    "key_id": "phone-key",
+    "nonce": "example-nonce",
+    "public_key": "BCF8luFOxPMlKYJ6nRhiYI3foEw-ezafmXteSbFNiGLqEjGijLsIAjvFWiHTuAekcmKXFcnA4FWuWIc4lwYABZo",
+    "request_digest": "0ae7b94c648cfff1aca019fba36ee8dcad393e56558156c3800e3d720a7cc771",
+    "signature": "MEUCIQDkc7BoRW7qeylDEWdMDyZJ6uwye9n3aty_EEyIOrHU5AIgWc1nRDlR8GkaFR5-ucLVHHrScUIXeTxs4aFCwgSGm2o",
+    "signed_at": "2026-12-02T10:01:00.000Z",
+    "signing_payload": "nod-decision-v1\nrequest_id:42\nrequest_digest:0ae7b94c648cfff1aca019fba36ee8dcad393e56558156c3800e3d720a7cc771\noption_id:approve\noption_kind:approve\nuser_id:alice\ndevice_id:phone\nkey_id:phone-key\nnonce:example-nonce\nsigned_at:2026-12-02T10:01:00.000Z\ntext_sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n",
+    "verified": true
+  }
+}

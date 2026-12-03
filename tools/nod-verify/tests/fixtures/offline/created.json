@@ -1,0 +1,61 @@
+{
+  "deduped": false,
+  "request": {
+    "body_markdown": "Promote build 17.",
+    "callback_url": null,
+    "channel_id": "deploy",
+    "created_at": "2026-12-02T10:00:00Z",
+    "decision": null,
+    "decision_resolution": "shared",
+    "decisions": [],
+    "dedupe_key": null,
+    "expires_at": null,
+    "fields": [],
+    "id": "42",
+    "image_url": null,
+    "links": [],
+    "notification": {
+      "body": null,
+      "redact": false,
+      "title": null
+    },
+    "options": [
+      {
+        "destructive": false,
+        "foreground": false,
+        "id": "approve",
+        "kind": "approve",
+        "label": "Approve",
+        "requires_text": false,
+        "style": "default",
+        "text_placeholder": null
+      },
+      {
+        "destructive": false,
+        "foreground": false,
+        "id": "reject",
+        "kind": "reject",
+        "label": "Reject",
+        "requires_text": false,
+        "style": "default",
+        "text_placeholder": null
+      }
+    ],
+    "recipients": [
+      "alice"
+    ],
+    "request_digest": "dc4654c202ef9f4c9a34e0b85450908f4597155295e6ae2a9c3cd177af31ade2",
+    "request_id": "42",
+    "resolved_at": null,
+    "signing": {
+      "recipients_commitment": "788589189c1c1b1d30d2fd6dcb979e099b59d1b859e5f8fbff7b1dc2b8656972",
+      "request_digest": "0ae7b94c648cfff1aca019fba36ee8dcad393e56558156c3800e3d720a7cc771",
+      "version": "nod-request-v1"
+    },
+    "status": "pending",
+    "summary": "",
+    "title": "Deploy this release?",
+    "updated_at": "2026-12-02T10:00:00Z"
+  },
+  "request_id": "42"
+}

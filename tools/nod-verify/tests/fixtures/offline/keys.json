@@ -1,0 +1,10 @@
+{
+  "keys": [
+    {
+      "device_id": "phone",
+      "key_id": "phone-key",
+      "public_key": "BCF8luFOxPMlKYJ6nRhiYI3foEw-ezafmXteSbFNiGLqEjGijLsIAjvFWiHTuAekcmKXFcnA4FWuWIc4lwYABZo",
+      "user_id": "alice"
+    }
+  ]
+}
