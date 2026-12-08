@@ -153,6 +153,12 @@ in [`server/nod-server/`](../server/nod-server/README.md#docker-compose):
 server/nod-server/scripts/nod-compose up -d --build
 ```
 
+## Path C — its own VM on Proxmox
+
+To run Nod alone on a small locked-down VM, reachable only over Tailscale, and
+move an existing Docker deployment onto it without re-pairing devices, see
+[`deploy/vm/`](../deploy/vm/README.md).
+
 ## Reaching it from your phone or another machine
 
 The server speaks plain HTTP on `8767` and is meant to stay private — don't

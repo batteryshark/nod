@@ -1,0 +1,301 @@
+#!/usr/bin/env bash
+# Run the Nod VM. As root (sudo nodctl ...), from the admin machine over SSH.
+#
+#   status                     services, mode, health, certificate, tunnel
+#   import rehearsal|live      replace Nod's binary, data and secrets with an export piped from the old host (nod-export.sh)
+#   mode rehearsal|live        rehearsal: no push or callbacks, and Nod may open no outbound connection
+#   list                       channels, issuers and devices, with card counts
+#   delete-channel ID          delete a channel and the cards kept in it
+#   new-channel ID NAME        create a channel and subscribe every user to it
+#   new-issuer NAME [CHANNEL]  create an issuer, limited to CHANNEL if given; prints its token once, here only
+#   revoke-issuer NAME         revoke the active issuer(s) with this exact name
+#   revoke-device NAME         revoke the active device(s) with this exact name
+#   tunnel | tunnel off        start the cloudflared connector for PUBLIC_NAME (asks for the token) or stop it
+#   off                        rollback: stop Nod and its tunnel here and keep them off across reboots
+#   allow ADDRESS...           let more tailnet addresses reach the card port (443)
+#   admin-token                print the admin token, for the admin panel login
+#   cert                       fetch or renew the tailnet certificate
+set -euo pipefail
+umask 077
+[ "$(id -u)" -eq 0 ] || exec sudo "$0" "$@"
+. /etc/nod/build.env
+. /etc/nod/ports.sh
+
+LIVE_ENV=/etc/nod/live.env
+DATA=/var/lib/nod
+SECRETS=/etc/nod/m
+die() { echo "$*" >&2; exit 1; }
+confirm() { read -r -p "$1 Type yes to go on: " a; [ "$a" = yes ] || die "Nothing was changed."; }
+
+# Nod's admin API on loopback, and read-only queries on its database.
+py() {
+    NOD_ENV=$LIVE_ENV NOD_DB=$DATA/nod.sqlite python3 -I - "$@" <<'PY'
+import json, os, sqlite3, sys, urllib.request, urllib.error
+from urllib.parse import quote
+
+def admin_token():
+    env = {}
+    for line in open(os.environ['NOD_ENV']):
+        k, _, v = line.rstrip('\n').partition('=')
+        env[k] = v
+    if env.get('NOD_ADMIN_TOKEN'):
+        return env['NOD_ADMIN_TOKEN']
+    return open(env['NOD_ADMIN_TOKEN_FILE']).read().strip()
+
+def api(method, path, body=None):
+    req = urllib.request.Request('http://127.0.0.1:8767' + path, method=method,
+        data=None if body is None else json.dumps(body).encode(),
+        headers={'Authorization': 'Bearer ' + admin_token(), 'Content-Type': 'application/json'})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        sys.exit('%s %s: HTTP %d %s' % (method, path, e.code, e.read()[:300].decode('utf-8', 'replace')))
+
+def db():
+    return sqlite3.connect('file:%s?mode=ro' % os.environ['NOD_DB'], uri=True)
+
+def cards_by_channel():
+    return dict(db().execute('select channel_id, count(*) from requests group by channel_id'))
+
+def listing():
+    cards = cards_by_channel()
+    print('channels: id | name | cards kept')
+    for c in api('GET', '/api/v1/admin/channels')['channels']:
+        print('  %s | %s | %d' % (c['id'], c['name'], cards.get(c['id'], 0)))
+    last = {}
+    for tid, n, at, ch in db().execute('select created_by_issuer_token_id, count(*), max(created_at), '
+                                       'group_concat(distinct channel_id) from requests group by 1'):
+        last[tid] = (n, at, ch)
+    print('issuers: name | cards kept | last card | channels used | state')
+    for t in api('GET', '/api/v1/admin/issuer-tokens')['tokens']:
+        n, at, ch = last.get(t['id'], (0, '', ''))
+        print('  %s | %d | %s | %s | %s' % (t['name'], n, (at or '-')[:16], ch or '-',
+              'revoked ' + t['revoked_at'][:10] if t.get('revoked_at') else 'active'))
+    print('devices: name | user | platform | last seen | state')
+    for d in api('GET', '/api/v1/admin/devices')['devices']:
+        print('  %s | %s | %s | %s | %s' % (d['name'], d.get('user_name', d.get('user_id')), d.get('platform'),
+              str(d.get('last_seen_at', ''))[:16], 'revoked' if d.get('revoked_at') else 'active'))
+
+def active(kind, name):
+    if kind == 'issuer':
+        return [t for t in api('GET', '/api/v1/admin/issuer-tokens')['tokens'] if t['name'] == name and not t.get('revoked_at')]
+    return [d for d in api('GET', '/api/v1/admin/devices')['devices'] if d['name'] == name and not d.get('revoked_at')]
+
+cmd, args = sys.argv[1], sys.argv[2:]
+if cmd == 'list':
+    listing()
+elif cmd == 'channel-cards':
+    ids = [c['id'] for c in api('GET', '/api/v1/admin/channels')['channels']]
+    print(cards_by_channel().get(args[0], 0) if args[0] in ids else 'missing')
+elif cmd == 'count':
+    print(len(active(args[0], args[1])))
+elif cmd == 'revoke':
+    kind, name = args
+    for x in active(kind, name):
+        api('DELETE', '/api/v1/admin/%s/%s' % ('issuer-tokens' if kind == 'issuer' else 'devices', quote(x['id'], safe='')))
+        print('revoked %s %s (%s)' % (kind, name, x['id']))
+elif cmd == 'delete-channel':
+    api('DELETE', '/api/v1/admin/channels/' + quote(args[0], safe=''))
+    print('deleted channel', args[0])
+elif cmd == 'new-channel':
+    cid, name = args
+    api('POST', '/api/v1/admin/channels', {'id': cid, 'name': name})
+    for u in api('GET', '/api/v1/admin/users')['users']:
+        if not u.get('deleted_at'):
+            api('PUT', '/api/v1/admin/users/%s/subscriptions' % quote(u['id'], safe=''),
+                {'updates': [{'channel_id': cid, 'subscribed': True}]})
+            print('subscribed user', u.get('name', u['id']))
+    print('created channel', cid)
+elif cmd == 'new-issuer':
+    # Nod enforces the channel in a scope. Without one, the issuer may post to every channel.
+    scopes = ['requests:write:' + args[1], 'requests:read:' + args[1]] if len(args) > 1 else []
+    r = api('POST', '/api/v1/admin/issuer-tokens', {'name': args[0], 'scopes': scopes})
+    print('issuer %s (%s), scopes %s' % (args[0], r['id'], ','.join(r.get('scopes', []))))
+    print('token (shown once; put it only where this caller runs):', r['token'])
+PY
+}
+
+wait_healthy() {
+    for _ in $(seq 30); do
+        curl -fsS -m 2 http://127.0.0.1:8767/health >/dev/null 2>&1 && return 0
+        sleep 1
+    done
+    journalctl -u nod -n 30 --no-pager >&2
+    die "Nod did not answer /health."
+}
+
+# nod.env is what Nod runs with: live.env as imported, or in rehearsal the same less push, NATS and callbacks.
+write_env() {
+    local mode=$1
+    [ -f $LIVE_ENV ] || die "Nothing imported yet: run nodctl import."
+    if [ "$mode" = live ]; then
+        cp $LIVE_ENV /etc/nod/nod.env
+    else
+        { grep -vE '^NOD_(APNS_|NATS_|TOWER_|CALLBACK_ALLOWED_ORIGINS=)' $LIVE_ENV; echo 'NOD_CALLBACK_ALLOWED_ORIGINS='; } > /etc/nod/nod.env
+    fi
+    chmod 600 /etc/nod/nod.env
+    echo "$mode" > /etc/nod/mode
+    chmod 644 /etc/nod/mode
+}
+
+set_mode() {
+    case ${1:-} in rehearsal|live) ;; *) die "usage: nodctl mode rehearsal|live";; esac
+    systemctl stop nod
+    write_env "$1"
+    apply_ports
+    systemctl start nod
+    wait_healthy
+    echo "Nod is up in $1 mode."
+}
+
+import() {
+    local mode=${1:-} work
+    case $mode in rehearsal|live) ;; *) die "usage: ... | nodctl import rehearsal|live";; esac
+    [ ! -t 0 ] || die "Pipe the export from the old host into this command (nod-export.sh, see README)."
+    work=$(mktemp -d /root/nod-import.XXXXXX)
+    trap "rm -rf '$work'" EXIT
+    tar -xzf - -C "$work"
+    [ -x "$work/nod-server" ] && [ -f "$work/data/nod.sqlite" ] && [ -f "$work/env.json" ] \
+        || die "The export is incomplete (needs nod-server, data/nod.sqlite, env.json). Nothing was changed."
+    missing=$(ldd "$work/nod-server" | grep 'not found' || true)
+    [ -z "$missing" ] || die "nod-server needs libraries this VM lacks: $missing. Nothing was changed."
+
+    systemctl stop nod 2>/dev/null || true
+    install -m 755 "$work/nod-server" /usr/local/bin/nod-server
+    rm -rf $DATA.prev
+    [ -d $DATA ] && mv $DATA $DATA.prev
+    install -d -o nod -g nod -m 700 $DATA
+    cp -a "$work/data/." $DATA/
+    chown -R nod:nod $DATA
+    rm -rf $SECRETS
+    install -d -o root -g nod -m 750 $SECRETS
+    if [ -d "$work/mounts" ]; then
+        cp -a "$work/mounts/." $SECRETS/
+        chown -R nod:nod $SECRETS
+        find $SECRETS -mindepth 1 -type d -exec chmod 700 {} +
+        find $SECRETS -type f -exec chmod 600 {} +
+    fi
+    # cp -a carries the export's owner and mode onto the top directories; set them here.
+    chown root:nod $SECRETS; chmod 750 $SECRETS
+    chown nod:nod $DATA; chmod 700 $DATA
+
+    # Container paths become VM paths: /data -> /var/lib/nod, each other mount -> /etc/nod/m/N.
+    python3 -I - "$work" "$LIVE_ENV" "$SECRETS" "$DATA" "${IMPORT_DROP:-}" <<'PY'
+import json, os, sys
+work, out, secrets, data, drop = sys.argv[1:]
+drop = tuple(drop.split())
+maps = [('/data', data)]
+if os.path.exists(work + '/mounts.tsv'):
+    for line in open(work + '/mounts.tsv'):
+        dest, n = line.rstrip('\n').split('\t')
+        maps.append((dest.rstrip('/'), '%s/%s' % (secrets, n)))
+maps.sort(key=lambda m: -len(m[0]))
+def vm_path(v):
+    for dest, local in maps:
+        if v == dest or v.startswith(dest + '/'):
+            return local + v[len(dest):]
+    return v
+env = {}
+# Settings named in IMPORT_DROP are left out, and the secret files they name are deleted.
+for kv in json.load(open(work + '/env.json')):
+    k, _, v = kv.partition('=')
+    if drop and k.startswith(drop):
+        if k.endswith('_FILE') and os.path.isfile(vm_path(v)):
+            os.remove(vm_path(v))
+        print('dropped (IMPORT_DROP):', k)
+    elif k.startswith('NOD_') or k == 'RUST_LOG':
+        env[k] = vm_path(v)
+env.update(NOD_BIND='127.0.0.1:8767', NOD_DATA_DIR=data, NOD_DATABASE_URL='sqlite://%s/nod.sqlite' % data)
+bad = [k for k, v in env.items() if '\n' in v]
+if bad:
+    sys.exit('Values with line breaks in %s; this import keeps one line per setting. Nothing was started.' % ', '.join(bad))
+with open(out, 'w') as f:
+    for k in sorted(env):
+        f.write('%s=%s\n' % (k, env[k]))
+os.chmod(out, 0o600)
+# A TOML config inside a mount names container paths too.
+conf = env.get('NOD_CONFIG')
+if conf and os.path.isfile(conf):
+    text = open(conf).read()
+    for dest, local in maps:
+        text = text.replace('"%s/' % dest, '"%s/' % local).replace('"%s"' % dest, '"%s"' % local)
+    open(conf, 'w').write(text)
+print('settings:', ', '.join(sorted(env)))
+PY
+    set_mode "$mode"
+    echo "Imported. Previous data, if any, is in $DATA.prev."
+    py list
+}
+
+status() {
+    for u in nod caddy nod-tunnel nftables tailscaled nod-cert.timer; do printf '%-15s %s\n' "$u" "$(systemctl is-active $u 2>/dev/null || true)"; done
+    echo "mode            $(cat /etc/nod/mode 2>/dev/null || echo none)"
+    echo "health          $(curl -fsS -m 3 http://127.0.0.1:8767/health 2>/dev/null || echo 'no answer')"
+    if [ -f $TLS_DIR/SELF-SIGNED ]; then echo "certificate     self-signed stand-in (tailnet certificate not fetched)"
+    elif [ -f $TLS_DIR/nod.crt ]; then echo "certificate     $(openssl x509 -noout -subject -enddate -in $TLS_DIR/nod.crt | tr '\n' ' ')"; fi
+    echo "tunnel token    $([ -f /etc/nod/tunnel.env ] && echo set || echo 'not set')"
+    echo "callers (443)   $CALLERS_FROM"
+    echo "admin (22,8444) $ADMIN_FROM"
+}
+
+cert() {
+    install -d -o root -g caddy -m 750 $TLS_DIR
+    if tailscale cert --cert-file $TLS_DIR/nod.crt.new --key-file $TLS_DIR/nod.key.new "$NOD_NAME" >/dev/null 2>&1; then
+        mv $TLS_DIR/nod.crt.new $TLS_DIR/nod.crt; mv $TLS_DIR/nod.key.new $TLS_DIR/nod.key; rm -f $TLS_DIR/SELF-SIGNED
+    elif [ ! -f $TLS_DIR/nod.crt ]; then
+        echo "!! tailscale cert failed for $NOD_NAME; using a self-signed stand-in until it works" >&2
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -subj "/CN=$NOD_NAME" \
+            -addext "subjectAltName=DNS:$NOD_NAME" -keyout $TLS_DIR/nod.key -out $TLS_DIR/nod.crt 2>/dev/null
+        touch $TLS_DIR/SELF-SIGNED
+    fi
+    rm -f $TLS_DIR/*.new
+    chgrp caddy $TLS_DIR/nod.crt $TLS_DIR/nod.key; chmod 640 $TLS_DIR/nod.crt $TLS_DIR/nod.key
+    systemctl try-restart caddy
+}
+
+tunnel() {
+    if [ "${1:-}" = off ]; then
+        systemctl disable -q --now nod-tunnel; rm -f /etc/nod/tunnel.env; echo "Tunnel stopped and its token removed."; return
+    fi
+    [ "$(cat /etc/nod/mode)" = live ] || die "Nod is in rehearsal mode; the public name goes live only with live mode."
+    read -rs -p "Cloudflare tunnel token (will not show): " tok; echo
+    [[ $tok =~ ^eyJ[A-Za-z0-9+/_=-]+$ ]] || die "That is not a tunnel token. Nothing was changed."
+    printf 'TUNNEL_TOKEN=%s\n' "$tok" > /etc/nod/tunnel.env; chmod 600 /etc/nod/tunnel.env; unset tok
+    systemctl enable -q nod-tunnel; systemctl restart nod-tunnel
+    sleep 5; systemctl is-active nod-tunnel && journalctl -u nod-tunnel -n 5 --no-pager | grep -i -E 'registered|error' || true
+}
+
+allow() {
+    [ $# -gt 0 ] || die "usage: nodctl allow ADDRESS..."
+    for a in "$@"; do [[ $a =~ ^(100\.[0-9.]+|fd7a:[0-9a-f:]+)$ ]] || die "$a is not a tailnet address. Nothing was changed."; done
+    CALLERS_FROM="$CALLERS_FROM,$(IFS=,; echo "$*")"
+    sed -i "s/^CALLERS_FROM=.*/CALLERS_FROM=$CALLERS_FROM/" /etc/nod/build.env
+    apply_ports
+    echo "Card port open to: $CALLERS_FROM"
+}
+
+case ${1:-status} in
+    status) status ;;
+    import) import "${2:-}" ;;
+    mode) set_mode "${2:-}" ;;
+    list) py list ;;
+    delete-channel) [ -n "${2:-}" ] || die "usage: nodctl delete-channel ID"
+        c=$(py channel-cards "$2"); [ "$c" != missing ] || die "No channel $2."
+        confirm "Delete channel $2 and its $c kept cards?"; py delete-channel "$2" ;;
+    new-channel) [ -n "${3:-}" ] || die "usage: nodctl new-channel ID NAME"; py new-channel "$2" "$3" ;;
+    new-issuer) [ -n "${2:-}" ] || die "usage: nodctl new-issuer NAME [CHANNEL]"; shift; py new-issuer "$@" ;;
+    revoke-issuer) [ -n "${2:-}" ] || die "usage: nodctl revoke-issuer NAME"
+        confirm "Revoke $(py count issuer "$2") active issuer(s) named $2?"; py revoke issuer "$2" ;;
+    revoke-device) [ -n "${2:-}" ] || die "usage: nodctl revoke-device NAME"
+        confirm "Revoke $(py count device "$2") active device(s) named $2?"; py revoke device "$2" ;;
+    tunnel) tunnel "${2:-}" ;;
+    off) systemctl disable -q --now nod-tunnel nod; echo "Nod and its tunnel are stopped on this VM and won't start at boot." ;;
+    allow) shift; allow "$@" ;;
+    admin-token) python3 -I -c '
+import sys
+env = dict(l.rstrip("\n").partition("=")[::2] for l in open(sys.argv[1]))
+print(env.get("NOD_ADMIN_TOKEN") or open(env["NOD_ADMIN_TOKEN_FILE"]).read().strip())' $LIVE_ENV ;;
+    cert) cert ;;
+    *) awk 'NR > 1 && !/^#/ {exit} NR > 1' "$0"; exit 1 ;;
+esac

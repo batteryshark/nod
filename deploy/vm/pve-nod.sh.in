@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# Build the Nod VM on this Proxmox host. Made by build.sh from nod-vm.conf; run as root on the Proxmox host:
+#
+#   bash pve-nod.sh
+#
+# It asks for two things: the SSH public key of the admin machine (ADMIN_FROM), and a one-off Tailscale auth key from
+# https://login.tailscale.com/admin/settings/keys ("Generate auth key...": Reusable off, Ephemeral off,
+# Pre-approved on, expiry 1 day). Both are required: the VM has no console password, so Tailscale is
+# the only way in. The auth key is not shown while you paste.
+#
+# What it does: downloads the Debian 13 cloud image (checked against its SHA-512), writes a cloud-init
+# seed carrying the provisioning script, creates VM $VM_NAME (1 core, 1 GiB, 8 GiB disk, starts on boot),
+# starts it and waits until it joins the tailnet. Then it removes the seed (the auth key is spent by then)
+# and prints the next steps. The VM holds no Nod data yet; that comes from the old host with `nodctl import`.
+# It changes no other VM and no Proxmox setting.
+#
+# Settings, as environment variables: VMID (default: next free), DISK_STORAGE (default local-lvm),
+# BRIDGE (default vmbr0).
+#
+# `bash pve-nod.sh --seed-only DIR` writes the cloud-init seed files to DIR and stops, for checking the seed
+# without Proxmox.
+set -euo pipefail
+umask 077
+
+IMG_URL=https://cloud.debian.org/images/cloud/trixie/20261130-2678/debian-13-genericcloud-amd64-20261130-2678.qcow2
+IMG_SHA512=f5bb8e84eb2b99de53f38b2cfaad68364bdcebace3007235c367678f03b628d18b09fc20ee214c25c85a6f3e6eb4cdb68fce9978337e8939ca1f35d76ecf8407
+# Settings from nod-vm.conf, inserted by build.sh.
+#@CONFIG@
+NAME=$VM_NAME
+
+payload() { sed -n '/^__PAYLOAD__$/,$p' "$0" | tail -n +2; }
+
+ask() {
+    read -r -p "SSH public key of the admin machine (one line, ssh-ed25519 ...): " MAC_KEY
+    [[ $MAC_KEY =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+|sk-ssh-ed25519@openssh.com)\ [A-Za-z0-9+/=]+ ]] \
+        || { echo "That is not an SSH public key. Nothing was changed."; exit 1; }
+    echo "Tailscale auth key: make one at https://login.tailscale.com/admin/settings/keys"
+    echo "  (Generate auth key...: Reusable off, Ephemeral off, Pre-approved on, expiry 1 day)."
+    while :; do
+        read -rs -p "Paste it (starts tskey-auth-, will not show): " TS_KEY; echo
+        [[ $TS_KEY =~ ^tskey-[A-Za-z0-9-]+$ ]] && break
+        echo "That is not a Tailscale auth key. The VM can't be reached without one; try again, or Ctrl-C to stop."
+    done
+}
+
+write_seed() {  # DIR
+    local dir=$1
+    mkdir -p "$dir"
+    printf 'instance-id: %s-%s\nlocal-hostname: %s\n' $NAME "$(date +%Y%m%d%H%M%S)" $NAME > "$dir/meta-data"
+    {
+        echo '#cloud-config'
+        echo "hostname: $NAME"
+        echo 'ssh_pwauth: false'
+        echo 'users:'
+        echo "  - name: $ADMIN_USER"
+        echo '    groups: [sudo]'
+        echo '    shell: /bin/bash'
+        echo '    sudo: "ALL=(ALL) NOPASSWD:ALL"'
+        echo '    ssh_authorized_keys:'
+        echo "      - $MAC_KEY"
+        echo 'write_files:'
+        echo '  - path: /root/nod.tgz'
+        echo '    permissions: "0600"'
+        echo '    encoding: b64'
+        echo "    content: $(payload | tr -d '\n')"
+        echo '  - path: /etc/nod/build.env'
+        echo '    permissions: "0600"'
+        echo '    content: |'
+        echo "      NET_IF=$NET_IF"
+        echo "      CALLERS_FROM=$CALLERS_FROM"
+        echo "      NOD_NAME=$NOD_NAME"
+        echo "      ADMIN_FROM=$ADMIN_FROM"
+        echo "      ADMIN_USER=$ADMIN_USER"
+        echo "      PUBLIC_NAME=$PUBLIC_NAME"
+        echo "      IMPORT_DROP=\"$IMPORT_DROP\""
+        echo '      TS_AUTHKEY_FILE=/etc/nod/ts.key'
+        echo '  - path: /etc/nod/ts.key'
+        echo '    permissions: "0600"'
+        echo "    content: $TS_KEY"
+        echo 'runcmd:'
+        echo '  - [sh, -c, "mkdir -p /root/nod && tar -xzf /root/nod.tgz -C /root/nod && bash /root/nod/provision.sh > /var/log/nod-provision.log 2>&1; echo \"provision exit $?\" >> /var/log/nod-provision.log; reboot"]'
+    } > "$dir/user-data"
+}
+
+if [ "${1:-}" = --seed-only ]; then
+    ask
+    write_seed "$2"
+    echo "Wrote $2/user-data and $2/meta-data."
+    exit 0
+fi
+
+[ "$(id -u)" -eq 0 ] && command -v qm >/dev/null || { echo "Run this as root on the Proxmox host." >&2; exit 1; }
+VMID=${VMID:-$(pvesh get /cluster/nextid)}
+DISK_STORAGE=${DISK_STORAGE:-local-lvm}
+BRIDGE=${BRIDGE:-vmbr0}
+qm status "$VMID" >/dev/null 2>&1 && { echo "VM $VMID already exists. Nothing was changed." >&2; exit 1; }
+old=$(qm list | awk -v n=$NAME 'NR>1 && $2==n {print $1}')
+if [ -n "$old" ]; then
+    echo "VM $old is already named $NAME. Nothing was changed. If it is a failed earlier run, remove it and rerun:" >&2
+    echo "  qm stop $old; qm destroy $old --purge; pvesm free local:iso/$NAME-seed-$old.iso" >&2
+    exit 1
+fi
+pvesm status --storage "$DISK_STORAGE" >/dev/null 2>&1 || { echo "No storage '$DISK_STORAGE' (set DISK_STORAGE). Nothing was changed." >&2; exit 1; }
+ip link show "$BRIDGE" >/dev/null 2>&1 || { echo "No bridge '$BRIDGE' (set BRIDGE). Nothing was changed." >&2; exit 1; }
+command -v tailscale >/dev/null || { echo "This host has no tailscale command to watch for the new VM. Nothing was changed." >&2; exit 1; }
+command -v genisoimage >/dev/null || { echo "genisoimage is missing (apt install genisoimage). Nothing was changed." >&2; exit 1; }
+echo "Will create VM $VMID '$NAME' on $DISK_STORAGE, network $BRIDGE."
+
+ask
+work=$(mktemp -d /root/nod-build.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+
+echo "==> image"
+curl -fsSL -o "$work/image.img" "$IMG_URL"
+echo "$IMG_SHA512  $work/image.img" | sha512sum -c --quiet - || { echo "Image checksum does not match. Nothing was changed."; exit 1; }
+
+echo "==> cloud-init seed"
+write_seed "$work/seed"
+seed_iso=$NAME-seed-$VMID.iso
+seed_path=$(pvesm path "local:iso/$seed_iso")
+genisoimage -quiet -output "$seed_path" -volid cidata -joliet -rock "$work/seed/user-data" "$work/seed/meta-data"
+chmod 600 "$seed_path"
+shred -u "$work/seed/user-data"
+unset TS_KEY
+
+echo "==> VM $VMID"
+qm create "$VMID" --name $NAME --ostype l26 --cpu host --cores 1 --memory 1024 \
+    --net0 virtio,bridge="$BRIDGE" --scsihw virtio-scsi-single \
+    --scsi0 "$DISK_STORAGE:0,import-from=$work/image.img" \
+    --ide2 "local:iso/$seed_iso,media=cdrom" --boot order=scsi0 \
+    --serial0 socket --vga serial0 --onboot 1
+qm resize "$VMID" scsi0 8G
+qm start "$VMID"
+
+echo "==> waiting for $NAME to join the tailnet (up to 15 minutes)"
+joined=
+for _ in $(seq 180); do
+    if tailscale status --json 2>/dev/null | python3 -c '
+import json, sys
+peers = json.load(sys.stdin).get("Peer") or {}
+sys.exit(0 if any(p.get("HostName") == sys.argv[1] and p.get("Online") for p in peers.values()) else 1)' "$NAME"; then
+        joined=1; break
+    fi
+    sleep 5
+done
+qm set "$VMID" --ide2 none,media=cdrom >/dev/null
+shred -u "$seed_path"
+echo "    seed removed"
+
+if [ -z "$joined" ]; then
+    echo "$NAME has not appeared on the tailnet. Open its console here (qm terminal $VMID shows the boot log)."
+    echo "Provisioning writes /var/log/nod-provision.log inside the VM."
+    exit 1
+fi
+cat <<EOF
+
+$NAME is on the tailnet. Provisioning takes about five more minutes and ends with a reboot.
+From the admin machine:
+
+  ssh $ADMIN_USER@$NAME sudo nodctl status
+
+caddy, nftables, tailscaled and nod-cert.timer should say active; nod stays inactive until the import.
+Next: copy Nod in from its current host (deploy/vm/README.md, "Move Nod in").
+EOF
+exit 0
+__PAYLOAD__
