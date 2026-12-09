@@ -1,0 +1,29 @@
+# Settings for the Nod VM. Copy to nod-vm.conf, edit, then run ./build.sh nod-vm.conf.
+# build.sh bakes these into out/pve-nod.sh; the VM keeps them in /etc/nod/build.env.
+
+# Proxmox VM name, also its hostname and Tailscale machine name.
+VM_NAME=nod
+
+# The one login user on the VM: SSH key only, passwordless sudo.
+ADMIN_USER=nod-admin
+
+# The VM's MagicDNS name. Callers reach Nod at https://$NOD_NAME (443); `tailscale cert` provides its certificate,
+# so HTTPS certificates must be enabled for the tailnet.
+NOD_NAME=nod.example-tailnet.ts.net
+
+# The tailnet interface the firewall filters on.
+NET_IF=tailscale0
+
+# Tailscale addresses (IPv4 and IPv6, comma-separated) allowed to reach the card port, 443: every machine that sends
+# cards and every phone or desktop running a Nod app. Add more later with `nodctl allow`.
+CALLERS_FROM=100.64.0.10,fd7a:115c:a1e0::10,100.64.0.11,fd7a:115c:a1e0::11
+
+# Tailscale addresses allowed SSH (22) and the admin panel (https://$NOD_NAME:8444). Keep this to one machine.
+ADMIN_FROM=100.64.0.10,fd7a:115c:a1e0::10
+
+# Public name served through a Cloudflare tunnel, if any (`nodctl tunnel`). Leave empty for tailnet only.
+PUBLIC_NAME=nod.example.com
+
+# Settings from the old deployment that `nodctl import` leaves out, by prefix, space-separated and quoted. For
+# example IMPORT_DROP="NOD_NATS_ NOD_TOWER_" drops lifecycle publication. Secret files they name are deleted.
+IMPORT_DROP=""
