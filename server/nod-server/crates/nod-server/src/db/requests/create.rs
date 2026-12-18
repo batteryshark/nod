@@ -31,26 +31,26 @@ pub async fn create_request(
     validate_request(&req)?;
     validate_options(&req.options)?;
     let retry = IdempotencyBinding::for_request(&req, &metadata)?;
-    let (request, deduped) = if let Some(exact) =
-        retry.find_exact(transaction, &req.channel_id).await?
-    {
-        (exact, true)
-    } else {
-        let recipients =
-            resolve_request_recipients(transaction, &req.channel_id, req.recipients.as_ref())
-                .await?;
-        if let Some(pending) =
-            reusable_pending_request(transaction, &req, &recipients, metadata.origin).await?
-        {
-            retry.bind(transaction, &req.channel_id, &pending.id)
-                .await?;
-            (pending, true)
+    let (request, deduped) =
+        if let Some(exact) = retry.find_exact(transaction, &req.channel_id).await? {
+            (exact, true)
         } else {
-            let fresh =
-                insert_new_request(transaction, req, &metadata, &recipients, &retry).await?;
-            (fresh, false)
-        }
-    };
+            let recipients =
+                resolve_request_recipients(transaction, &req.channel_id, req.recipients.as_ref())
+                    .await?;
+            if let Some(pending) =
+                reusable_pending_request(transaction, &req, &recipients, metadata.origin).await?
+            {
+                retry
+                    .bind(transaction, &req.channel_id, &pending.id)
+                    .await?;
+                (pending, true)
+            } else {
+                let fresh =
+                    insert_new_request(transaction, req, &metadata, &recipients, &retry).await?;
+                (fresh, false)
+            }
+        };
     Ok(CreatedDecisionRequest {
         request_id: request.id.clone(),
         request,
@@ -313,14 +313,20 @@ async fn reusable_pending_request(
     let pending = get_request_on(connection, &id).await?;
     if req.answer_field.is_some() || pending.answer_field.is_some() {
         if !same_value_card(req, &pending, recipients)
-            || crate::db::lifecycle::origin_on(connection, &id).await?.as_ref() != origin
+            || crate::db::lifecycle::origin_on(connection, &id)
+                .await?
+                .as_ref()
+                != origin
         {
             return Err(ApiError::Conflict(
                 "pending value request has different content".into(),
             ));
         }
     } else if origin.is_some()
-        && crate::db::lifecycle::origin_on(connection, &id).await?.as_ref() != origin
+        && crate::db::lifecycle::origin_on(connection, &id)
+            .await?
+            .as_ref()
+            != origin
     {
         return Err(ApiError::Conflict(
             "pending request has a different origin binding".into(),
@@ -346,7 +352,10 @@ fn same_value_card(
         && req.callback_url == pending.callback_url
         && normalize_options(req.options.clone()) == pending.options
         && recipients == pending.recipients
-        && req.decision_resolution.clone().unwrap_or(DecisionResolution::Shared)
+        && req
+            .decision_resolution
+            .clone()
+            .unwrap_or(DecisionResolution::Shared)
             == pending.decision_resolution
 }
 
@@ -388,7 +397,11 @@ impl<'a> IdempotencyBinding<'a> {
             origin.validate()?;
             format!(
                 "origin-v1:{:x}",
-                Sha256::digest(serde_json::to_vec(&("origin-v1", &legacy_fingerprint, origin))?)
+                Sha256::digest(serde_json::to_vec(&(
+                    "origin-v1",
+                    &legacy_fingerprint,
+                    origin
+                ))?)
             )
         } else {
             legacy_fingerprint

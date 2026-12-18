@@ -134,7 +134,10 @@ async fn authorize_deciding_actor(
 fn pending_option(request: &DecisionRequest, option_id: &str) -> Result<RequestOption, ApiError> {
     // The expiry sweep owns the transition and its broadcast. A
     // rejected decision must not consume that pending transition.
-    if request.expires_at.is_some_and(|expires_at| expires_at <= Utc::now()) {
+    if request
+        .expires_at
+        .is_some_and(|expires_at| expires_at <= Utc::now())
+    {
         return Err(ApiError::Conflict("request has expired".to_string()));
     }
     // For a non-expired card a missing option is still a 404, even after resolution.
