@@ -650,7 +650,7 @@ mod tests {
     fn enroll_request_serializes_device_signing_key() {
         let signing_key = DeviceSigningKey {
             key_id: "key-1".to_string(),
-            algorithm: "p256_ecdsa_sha256".to_string(),
+            algorithm: "p256_mldsa65_v1".to_string(),
             public_key: "public-key".to_string(),
         };
         let request = EnrollDeviceRequest {
@@ -672,7 +672,7 @@ mod tests {
                 "platform": "linux",
                 "signing_key": {
                     "key_id": "key-1",
-                    "algorithm": "p256_ecdsa_sha256",
+                    "algorithm": "p256_mldsa65_v1",
                     "public_key": "public-key"
                 }
             })

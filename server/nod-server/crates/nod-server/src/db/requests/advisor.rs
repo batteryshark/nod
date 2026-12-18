@@ -83,7 +83,12 @@ pub(super) async fn assess(
         return Ok(advice(High, "Approval would disclose the contents of every tenant archive. Ending the grant would not recall exported copies."));
     }
     if let Some(both) = paired_project_duties(db, issuer, fields, &scopes).await? {
-        let mut review = advice(High, &format!("Approving both requests would let this caller {both} on the same project target."));
+        let mut review = advice(
+            High,
+            &format!(
+                "Approving both requests would let this caller {both} on the same project target."
+            ),
+        );
         review.history = Some("This caller recently requested the other capability for the same target. The earlier request need not have been approved.".into());
         return Ok(review);
     }
@@ -167,7 +172,8 @@ async fn single_guest_advice(
             return Ok(review);
         }
     }
-    if let Some((signal, scope)) = guest_note_signal(db, issuer, project, capability, notes).await? {
+    if let Some((signal, scope)) = guest_note_signal(db, issuer, project, capability, notes).await?
+    {
         let (level, signal, effect) = match (signal, &review.level) {
             (Signal::Routine, Medium) => (Low, "Routine", "lowered from medium to low"),
             (Signal::Routine, Low) => (Low, "Routine", "already low, no change"),

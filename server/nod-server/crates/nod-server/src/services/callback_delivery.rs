@@ -47,7 +47,9 @@ pub(crate) fn spawn_worker(state: AppState) {
                         let state = state.clone();
                         jobs.spawn(async move {
                             if deliver(&state, claim).await.is_err() {
-                                tracing::warn!("callback result storage failure; lease recovery will retry");
+                                tracing::warn!(
+                                    "callback result storage failure; lease recovery will retry"
+                                );
                             }
                         });
                     }

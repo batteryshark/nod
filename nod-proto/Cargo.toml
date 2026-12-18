@@ -6,13 +6,16 @@ license.workspace = true
 repository.workspace = true
 
 # Wire types + the canonical decision-signing crypto (request_digest,
-# decision_signing_payload, and P-256 sign/verify). Pure-Rust p256 is chosen
-# over ring so this crate cross-compiles cleanly into the Apple clients via
-# UniFFI. See ARCHITECTURE_NOTES.md (repo root) §2.
+# decision_signing_payload, and P-256 + ML-DSA-65 sign/verify). Pure-Rust p256
+# and ml-dsa are chosen so this crate cross-compiles cleanly into the Apple
+# clients via UniFFI. See ARCHITECTURE_NOTES.md (repo root) §2.
 [dependencies]
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 hex = "0.4"
+# Never independently audited. It is only ever the second of two signatures
+# that must both verify, so a flaw in it cannot make forgery easier than P-256 alone.
+ml-dsa = { version = "0.1", default-features = false, features = ["alloc"] }
 p256 = { version = "0.13", features = ["ecdsa"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 serde = { version = "1.0", features = ["derive"] }

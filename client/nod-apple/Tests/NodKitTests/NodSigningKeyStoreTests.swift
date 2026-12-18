@@ -1,29 +1,32 @@
+import CryptoKit
 import Foundation
+import NodClientFFI
 import XCTest
 
 @testable import NodKit
 
 final class NodSigningKeyStoreTests: XCTestCase {
-  func testSigningKeyCreatesSecureEnclaveBackedKey() throws {
+  func testSigningKeyCreatesSecureEnclaveBackedKeyPair() throws {
     let keychain = TestKeychainStore()
-    let key = TestSecureEnclavePrivateKey(
-      dataRepresentation: Data("secure-key-1".utf8),
-      publicKeyX963Representation: Data("public-key-1".utf8),
-      signature: Data("der-signature".utf8)
-    )
-    let provider = TestSecureEnclaveSigningKeyProvider(generatedKeys: [key])
+    let provider = TestSecureEnclaveSigningKeyProvider()
     let store = NodSigningKeyStore(keychain: keychain, signingKeys: provider)
 
     let signingKey = try store.signingKey(account: "decisionSigningKey.test")
 
     XCTAssertEqual(signingKey.algorithm, NodSigningKeyStore.algorithm)
-    XCTAssertEqual(signingKey.publicKey, base64URL(Data("public-key-1".utf8)))
+    XCTAssertNoThrow(try NodClientFFI.validatePublicKey(publicKey: signingKey.publicKey))
     XCTAssertEqual(provider.generateCount, 1)
 
+    // The Keychain holds the two key references, never private-key bytes.
+    let key = try XCTUnwrap(provider.generated.first)
     let stored = try storedJSON(from: keychain.value(for: "decisionSigningKey.test"))
-    XCTAssertNotNil(stored["keyId"])
-    XCTAssertEqual(stored["secureEnclaveKey"] as? String, base64URL(Data("secure-key-1".utf8)))
-    XCTAssertNil(stored["privateKey"])
+    XCTAssertEqual(Set(stored.keys), ["keyId", "p256Key", "mldsa65Key"])
+    XCTAssertEqual(stored["p256Key"] as? String, base64URL(key.p256DataRepresentation))
+    XCTAssertEqual(stored["mldsa65Key"] as? String, base64URL(key.mldsa65DataRepresentation))
+
+    // Loading again restores the same pair instead of minting a new one.
+    XCTAssertEqual(try store.signingKey(account: "decisionSigningKey.test"), signingKey)
+    XCTAssertEqual(provider.generateCount, 1)
   }
 
   func testSigningKeyDoesNotReplaceInvalidStoredKey() throws {
@@ -35,10 +38,28 @@ final class NodSigningKeyStoreTests: XCTestCase {
 
     XCTAssertThrowsError(try store.signingKey(account: account))
     XCTAssertEqual(provider.generateCount, 0)
-    XCTAssertTrue(provider.restoredDataRepresentations.isEmpty)
     XCTAssertNotNil(try storedJSON(from: keychain.value(for: account))["unexpected"])
   }
 
+  /// A key stored before decisions carried two signatures cannot sign anything
+  /// the server accepts: it reads as not enrolled, and enrolling replaces it.
+  func testRetiredP256KeyReadsAsMissingAndIsReplacedOnEnrollment() throws {
+    let account = "decisionSigningKey.retired"
+    let keychain = TestKeychainStore()
+    keychain.values[account] = try keychainValue(
+      for: ["keyId": "old-key", "secureEnclaveKey": "b2xkLXNlLWJsb2I"])
+    let provider = TestSecureEnclaveSigningKeyProvider()
+    let store = NodSigningKeyStore(keychain: keychain, signingKeys: provider)
+
+    XCTAssertNil(store.existingSigningKey(account: account))
+    XCTAssertThrowsError(try store.signPayload(Data("payload".utf8), account: account))
+    XCTAssertEqual(provider.generateCount, 0)
+
+    let enrolled = try store.signingKey(account: account)
+    XCTAssertNotEqual(enrolled.keyId, "old-key")
+    XCTAssertEqual(provider.generateCount, 1)
+    XCTAssertEqual(store.existingSigningKey(account: account), enrolled)
+  }
 }
 
 private final class TestKeychainStore: NodKeychainStoring {
@@ -61,52 +82,48 @@ private final class TestKeychainStore: NodKeychainStoring {
   }
 }
 
-private final class TestSecureEnclaveSigningKeyProvider: NodSecureEnclaveSigningKeyProvider {
-  private var generatedKeys: [TestSecureEnclavePrivateKey]
-  private var restoredKeys: [Data: TestSecureEnclavePrivateKey]
-
-  var generateCount = 0
-  var restoredDataRepresentations: [Data] = []
-
-  init(
-    generatedKeys: [TestSecureEnclavePrivateKey] = [],
-    restoredKeys: [Data: TestSecureEnclavePrivateKey] = [:]
-  ) {
-    self.generatedKeys = generatedKeys
-    self.restoredKeys = restoredKeys
-  }
+/// Software keys standing in for the Secure Enclave: real P-256 and ML-DSA-65,
+/// restorable from their raw representations.
+final class SoftwareSigningKeyProvider: NodSecureEnclaveSigningKeyProvider {
+  private(set) var generated: [SoftwareSigningKey] = []
+  var generateCount: Int { generated.count }
 
   func generate() throws -> any NodSecureEnclaveSigningPrivateKey {
-    generateCount += 1
-    let key = try XCTUnwrap(generatedKeys.isEmpty ? nil : generatedKeys.removeFirst())
-    restoredKeys[key.dataRepresentation] = key
+    let key = SoftwareSigningKey(p256: P256.Signing.PrivateKey(), mldsa65: try MLDSA65.PrivateKey())
+    generated.append(key)
     return key
   }
 
-  func restore(dataRepresentation: Data) throws -> any NodSecureEnclaveSigningPrivateKey {
-    restoredDataRepresentations.append(dataRepresentation)
-    return try XCTUnwrap(restoredKeys[dataRepresentation])
+  func restore(
+    p256DataRepresentation: Data,
+    mldsa65DataRepresentation: Data
+  ) throws -> any NodSecureEnclaveSigningPrivateKey {
+    SoftwareSigningKey(
+      p256: try P256.Signing.PrivateKey(rawRepresentation: p256DataRepresentation),
+      mldsa65: try MLDSA65.PrivateKey(seedRepresentation: mldsa65DataRepresentation, publicKey: nil)
+    )
   }
 }
 
-private final class TestSecureEnclavePrivateKey: NodSecureEnclaveSigningPrivateKey {
-  let dataRepresentation: Data
-  let publicKeyX963Representation: Data
-  private let signature: Data
+struct SoftwareSigningKey: NodSecureEnclaveSigningPrivateKey {
+  let p256: P256.Signing.PrivateKey
+  let mldsa65: MLDSA65.PrivateKey
 
-  var signedData: [Data] = []
+  var p256DataRepresentation: Data { p256.rawRepresentation }
+  var mldsa65DataRepresentation: Data { mldsa65.seedRepresentation }
+  var p256PublicKeyX963Representation: Data { p256.publicKey.x963Representation }
+  var mldsa65PublicKeyRawRepresentation: Data { mldsa65.publicKey.rawRepresentation }
 
-  init(dataRepresentation: Data, publicKeyX963Representation: Data, signature: Data) {
-    self.dataRepresentation = dataRepresentation
-    self.publicKeyX963Representation = publicKeyX963Representation
-    self.signature = signature
+  func p256SignatureDER(for data: Data) throws -> Data {
+    try p256.signature(for: data).derRepresentation
   }
 
-  func signatureDER(for data: Data) throws -> Data {
-    signedData.append(data)
-    return signature
+  func mldsa65Signature(for data: Data, context: Data) throws -> Data {
+    try mldsa65.signature(for: data, context: context)
   }
 }
+
+private typealias TestSecureEnclaveSigningKeyProvider = SoftwareSigningKeyProvider
 
 private func keychainValue<Value: Encodable>(for value: Value) throws -> String {
   try JSONEncoder().encode(value).base64EncodedString()

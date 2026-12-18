@@ -1,12 +1,12 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.2
 import PackageDescription
 
 let package = Package(
     name: "NodApple",
     platforms: [
-        .iOS(.v17),
-        .macOS(.v14),
-        .watchOS(.v10)
+        .iOS(.v26),
+        .macOS(.v26),
+        .watchOS(.v26)
     ],
     products: [
         .library(name: "NodKit", targets: ["NodKit"]),

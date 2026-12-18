@@ -10,12 +10,9 @@ const ADMIN: Option<&str> = Some("admin-test-token");
 async fn signed_nonce_rolls_back_with_journal_and_exact_retry_succeeds() {
     let app = TestApp::new().await;
     let (device, token) = app.enroll_device("Signed", "ios").await;
-    let rng = SystemRandom::new();
-    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
-    let key =
-        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap();
-    sqlx::query("UPDATE devices SET signing_key_id='key',signing_key_algorithm='p256_ecdsa_sha256',signing_public_key=? WHERE id=?")
-        .bind(URL_SAFE_NO_PAD.encode(key.public_key().as_ref())).bind(&device).execute(&app.pool).await.unwrap();
+    let key = nod_proto::generate_signing_key();
+    sqlx::query("UPDATE devices SET signing_key_id='key',signing_key_algorithm='p256_mldsa65_v1',signing_public_key=? WHERE id=?")
+        .bind(key.public_key.clone()).bind(&device).execute(&app.pool).await.unwrap();
     let created = create(
         &app,
         json!({"title":"signed","options":[{"id":"approve","kind":"approve","label":"Approve"}]}),
@@ -35,7 +32,7 @@ async fn signed_nonce_rolls_back_with_journal_and_exact_retry_succeeds() {
         signed_at: "2026-05-31T12:00:00.000Z",
         text: "ship",
     });
-    let body = json!({"text":"ship","signature":{"key_id":"key","algorithm":"p256_ecdsa_sha256","nonce":"rollback","signed_at":"2026-05-31T12:00:00.000Z","request_digest":digest,"signature":URL_SAFE_NO_PAD.encode(key.sign(&rng,payload.as_bytes()).unwrap())}});
+    let body = json!({"text":"ship","signature":{"key_id":"key","algorithm":"p256_mldsa65_v1","nonce":"rollback","signed_at":"2026-05-31T12:00:00.000Z","request_digest":digest,"signature":nod_proto::sign_payload(&key.private_key, payload.as_bytes()).unwrap()}});
     let uri = format!("/api/v1/requests/{id}/options/approve");
     sqlx::raw_sql("CREATE TRIGGER fail_signed BEFORE INSERT ON lifecycle_events WHEN NEW.revision>1 BEGIN SELECT RAISE(ABORT,'injected'); END;").execute(&app.pool).await.unwrap();
     assert_eq!(

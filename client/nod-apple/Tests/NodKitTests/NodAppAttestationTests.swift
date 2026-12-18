@@ -7,7 +7,7 @@ final class NodAppAttestationTests: XCTestCase {
   func testEnrollmentClientDataMatchesServerVector() {
     let signingKey = NodDeviceSigningKey(
       keyId: "device-key-id",
-      algorithm: "p256_ecdsa_sha256",
+      algorithm: "p256_mldsa65_v1",
       publicKey: "base64url-public-key"
     )
 
@@ -31,7 +31,7 @@ final class NodAppAttestationTests: XCTestCase {
       push_provider:apple_apns
       push_token_sha256:2ad21144ec11edbd553556e1dcd9a79383adbf4ae0e14266a19977edc3de9257
       signing_key_id:device-key-id
-      signing_key_algorithm:p256_ecdsa_sha256
+      signing_key_algorithm:p256_mldsa65_v1
       signing_public_key_sha256:b848efd33d347196ccd5140f15975ed8d1f91cb2e99e2571fa5bd09282d5cc6f
       attestation_provider:apple_app_attest
       attestation_key_id:app-attest-key

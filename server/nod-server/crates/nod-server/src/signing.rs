@@ -12,7 +12,7 @@ pub const DEFAULT_ALGORITHM: &str = nod_proto::DECISION_SIGNING_ALGORITHM;
 /// Verify a submitted decision signature against the request snapshot and the
 /// device's registered key.
 ///
-/// The canonical digest, signing payload, and P-256 verification all come from
+/// The canonical digest, signing payload, and signature verification all come from
 /// `nod-proto` (the single source of truth shared with clients). This function
 /// keeps the server-side policy: algorithm, key-id, nonce, and digest-binding
 /// checks. Returns the canonical `(request_digest, signing_payload)`.
@@ -34,11 +34,9 @@ pub fn verify_value_decision_signature(
             "device does not have a registered signing key".to_string(),
         ));
     };
-    let algorithm = actor
-        .signing_key_algorithm
-        .as_deref()
-        .unwrap_or(DEFAULT_ALGORITHM);
-    if algorithm != DEFAULT_ALGORITHM || provided.algorithm != DEFAULT_ALGORITHM {
+    if actor.signing_key_algorithm.as_deref() != Some(DEFAULT_ALGORITHM)
+        || provided.algorithm != DEFAULT_ALGORITHM
+    {
         return Err(ApiError::BadRequest(
             "unsupported decision signature algorithm".to_string(),
         ));
@@ -158,7 +156,7 @@ pub fn verify_value_decision_signature(
 }
 
 /// Validate that a device's registered signing public key is a well-formed
-/// uncompressed P-256 key.
+/// composite device key.
 pub fn validate_device_public_key(public_key: &str) -> Result<(), ApiError> {
     nod_proto::validate_public_key(public_key)
         .map_err(|_| ApiError::BadRequest("registered signing public key is invalid".to_string()))

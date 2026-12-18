@@ -6,7 +6,7 @@ license.workspace = true
 
 # The single UniFFI surface for the Nod Apple clients. Exposes BOTH:
 #   - nod-proto's decision-signing contract (request digest / decision payload /
-#     P-256 verify) — the security-critical bytes the Secure Enclave signs;
+#     signature verify) — the security-critical bytes the Secure Enclave signs;
 #   - nod-client-core's client logic (server-address helpers today; the async
 #     runtime, API, store, sync next).
 # One crate → one xcframework → one Swift module (NodClientFFI), so the Apple app

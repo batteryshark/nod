@@ -49,8 +49,8 @@ Docker, run-at-login, and remote access over Tailscale) are in
 | Terminal UI (`client/nod-tui`) | macOS / Linux / Windows | Binary on the release page |
 
 Every client enrolls the same way: server URL + enrollment code. Decisions are
-signed on-device — Secure Enclave on Apple hardware, software P-256 keys
-elsewhere.
+signed on-device with two keys, P-256 and ML-DSA-65 — both in the Secure
+Enclave on Apple hardware, software keys elsewhere.
 
 | macOS | Windows | Terminal |
 | --- | --- | --- |
@@ -158,8 +158,9 @@ know that the user saw and cleared the item.
 
 Nod is designed for private, self-hosted deployments. The main server stores
 request state, device records, signed decisions, and append-only audit logs.
-Every device registers a P-256 signing key at enrollment (enrollment without
-one is refused), and every decision it submits is signed over the digest of the
+Every device registers a signing key at enrollment (enrollment without one is
+refused): a P-256 key and an ML-DSA-65 key, whose signatures must both verify.
+Every decision it submits is signed over the digest of the
 request the user reviewed, with nonce reuse rejected per device key. Approvals
 are given only inside the app: notifications open the request, they never
 answer it.

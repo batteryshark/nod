@@ -9,14 +9,14 @@ import NodClientFFI
 /// Proves the SE signer adapter satisfies the runtime's `NodDeviceSigner`
 /// contract end to end: a signature it produces over canonical payload bytes
 /// **verifies through the Rust verify path** (`NodClientFFI.verifyPayload`, i.e.
-/// `nod_proto::verify_payload`). Uses a software P-256 key in place of the
-/// Secure Enclave so the test runs hermetically on any host while still
-/// exercising real ECDSA — the only difference in production is where the
-/// private key lives.
+/// `nod_proto::verify_payload`). Uses software P-256 and ML-DSA-65 keys in
+/// place of the Secure Enclave so the test runs hermetically on any host while
+/// still exercising both real signatures — the only difference in production is
+/// where the private keys live.
 final class SecureEnclaveDeviceSignerTests: XCTestCase {
   func testSignerProducesSignatureVerifiableByRust() throws {
     let keychain = MemoryKeychain()
-    let provider = SoftwareP256Provider()
+    let provider = SoftwareSigningKeyProvider()
     let store = NodSigningKeyStore(keychain: keychain, signingKeys: provider)
     let signer = SecureEnclaveDeviceSigner(store: store)
 
@@ -58,6 +58,27 @@ final class SecureEnclaveDeviceSignerTests: XCTestCase {
     try signer.remove(profileId: profileId)
     XCTAssertNil(try signer.signingKey(profileId: profileId))
   }
+
+  /// The production path on hardware that has one: both keys generated in this
+  /// machine's Secure Enclave, restored from their stored references, and the
+  /// resulting signature checked by the Rust verifier.
+  func testRealSecureEnclaveKeysSignWhatRustVerifies() throws {
+    try XCTSkipUnless(SecureEnclave.isAvailable, "no Secure Enclave on this host")
+    let store = NodSigningKeyStore(
+      keychain: MemoryKeychain(), signingKeys: CryptoKitSecureEnclaveSigningKeyProvider())
+    let key = try store.signingKey(account: "decisionSigningKey.hardware")
+
+    let payload = "nod-decision-v1\nrequest_id:request-1\nkey_id:\(key.keyId)\n"
+    let signature = try store.signPayload(
+      Data(payload.utf8), account: "decisionSigningKey.hardware")
+
+    XCTAssertNoThrow(
+      try NodClientFFI.verifyPayload(
+        publicKey: key.publicKey, payload: payload, signature: signature))
+    XCTAssertThrowsError(
+      try NodClientFFI.verifyPayload(
+        publicKey: key.publicKey, payload: payload + "tampered", signature: signature))
+  }
 }
 
 // MARK: - Hermetic test doubles
@@ -67,24 +88,4 @@ private final class MemoryKeychain: NodKeychainStoring {
   func save(_ value: String, account: String) throws { values[account] = value }
   func load(account: String) throws -> String? { values[account] }
   func delete(account: String) throws { values.removeValue(forKey: account) }
-}
-
-/// A software P-256 key standing in for the Secure Enclave: real ECDSA, real
-/// x9.63 public key, restorable from `rawRepresentation`.
-private struct SoftwareP256Provider: NodSecureEnclaveSigningKeyProvider {
-  func generate() throws -> any NodSecureEnclaveSigningPrivateKey {
-    SoftwareP256Key(privateKey: P256.Signing.PrivateKey())
-  }
-  func restore(dataRepresentation: Data) throws -> any NodSecureEnclaveSigningPrivateKey {
-    SoftwareP256Key(privateKey: try P256.Signing.PrivateKey(rawRepresentation: dataRepresentation))
-  }
-}
-
-private struct SoftwareP256Key: NodSecureEnclaveSigningPrivateKey {
-  let privateKey: P256.Signing.PrivateKey
-  var dataRepresentation: Data { privateKey.rawRepresentation }
-  var publicKeyX963Representation: Data { privateKey.publicKey.x963Representation }
-  func signatureDER(for data: Data) throws -> Data {
-    try privateKey.signature(for: data).derRepresentation
-  }
 }

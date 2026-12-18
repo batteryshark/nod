@@ -14,7 +14,7 @@ This service lives under `server/nod-server` in the Nod monorepo. The native App
 - Admin-created users/channels, short-lived enrollment codes, device tokens, and issuer tokens
 - Request payloads with rendered message snapshots, fields, links, optional image URL, shared notification redaction metadata, idempotency/dedupe keys, and structured options
 - Agent-friendly decision API, wait API, and optional callback wake-up URL
-- Signed device decisions using P-256 ECDSA/SHA-256 keys registered during enrollment; a signing key is mandatory, and `nod-verify` checks receipts offline against pinned keys
+- Signed device decisions using a P-256 and an ML-DSA-65 key registered during enrollment, both signatures required (`p256_mldsa65_v1`); a signing key is mandatory, and `nod-verify` checks receipts offline against pinned keys
 - User-targeted delivery with shared or per-user decision resolution
 - WebSocket sync for `created` / `resolved` / `expired` / `cancelled` / `cleared` / subscription / channel-update events, authenticated by the device token in the upgrade request's `Authorization` header
 - Notification delivery over either remote push or WebSocket/local notifications, with the APNs relay as an optional remote-push route

@@ -6,8 +6,8 @@ use crate::{
         SubmitOptionRequest,
     },
     models::{
-        ClientState, DevicePlatform, DeviceSigningKey, EnrollDeviceResponse, Request, RequestStatus,
-        ServerProfile, UserDevice,
+        ClientState, DevicePlatform, DeviceSigningKey, EnrollDeviceResponse, Request,
+        RequestStatus, ServerProfile, UserDevice,
     },
     signing::{asserted_request_digest, DeviceSigner, StoredSigningKey, REQUEST_CHANGED_ERROR},
 };

@@ -48,8 +48,8 @@ Enroll a device with a decision signing key:
   "push_token": "provider-token",
   "signing_key": {
     "key_id": "device-key-id",
-    "algorithm": "p256_ecdsa_sha256",
-    "public_key": "base64url-x963-p256-public-key"
+    "algorithm": "p256_mldsa65_v1",
+    "public_key": "base64url-composite-public-key"
   },
   "attestation": {
     "provider": "apple_app_attest",
@@ -307,7 +307,7 @@ Submit a signed decision:
   "text": "ship it",
   "signature": {
     "key_id": "device-key-id",
-    "algorithm": "p256_ecdsa_sha256",
+    "algorithm": "p256_mldsa65_v1",
     "nonce": "unique-device-nonce",
     "signed_at": "2026-05-31T12:00:00.000Z",
     "request_digest": "server-provided-request-digest",
@@ -332,7 +332,20 @@ signed_at:<UTC timestamp with milliseconds>
 text_sha256:<sha256 hex of trimmed response text>
 ```
 
-The server verifies the P-256 ECDSA/SHA-256 signature, rejects nonce reuse per
+`p256_mldsa65_v1` is two signatures over that payload, and the server requires
+both to verify:
+
+| Value | Bytes (base64url, no padding) |
+|---|---|
+| `public_key` | `0x01`, P-256 key as an uncompressed SEC1 point (65), ML-DSA-65 key (1952) |
+| `signature` | `0x01`, DER length as u16 big-endian, P-256 ECDSA/SHA-256 DER signature, ML-DSA-65 signature (3309) |
+
+The P-256 key signs `nod-composite-p256-mldsa65-v1`, one zero byte, then the
+payload. The ML-DSA-65 key signs the payload with `nod-composite-p256-mldsa65-v1`
+as its FIPS 204 context. A device enrolled under any other algorithm is revoked
+when the server starts and must enroll again.
+
+The server verifies both signatures, rejects nonce reuse per
 device key, and stores the signature metadata on the decision record. A
 signature is mandatory: an unsigned submission, or one from a device row
 without a registered key, is rejected with 400, so a recorded decision from a
@@ -368,7 +381,7 @@ nod-verify --request created.json --decision decision.json --keys keys.json \
   in a receipt is ignored.
 
 The verifier refuses `signature: null`, requires `algorithm` to be
-`p256_ecdsa_sha256`, rebuilds `signing_payload` from the decision's fields
+`p256_mldsa65_v1`, rebuilds `signing_payload` from the decision's fields
 (`nod-decision-v1`, or `nod-decision-v2` with `answer_value`) and requires byte
 equality with the recorded payload, checks the option id and kind against the
 created request's options (or the implicit `dismiss` of an optionless request),

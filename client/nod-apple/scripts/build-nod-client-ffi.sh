@@ -27,8 +27,8 @@ SIM_X64="x86_64-apple-ios"
 
 # Keep Rust and native dependency objects compatible with the app deployment
 # targets; otherwise current Xcode SDKs can stamp assembly with the host SDK version.
-export MACOSX_DEPLOYMENT_TARGET=14.0
-export IPHONEOS_DEPLOYMENT_TARGET=17.0
+export MACOSX_DEPLOYMENT_TARGET=26.0
+export IPHONEOS_DEPLOYMENT_TARGET=26.0
 
 cd "${REPO_ROOT}"
 

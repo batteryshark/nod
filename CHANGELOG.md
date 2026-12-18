@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.0.0 - unreleased
+
+- **Breaking:** decisions are signed with two keys, P-256 and ML-DSA-65, and
+  both signatures must verify (`p256_mldsa65_v1`). `p256_ecdsa_sha256` is gone.
+- Every device enrolled before this version is revoked when the server starts
+  and must enroll again. Re-pin `keys.json` for `nod-verify` afterwards.
+- Apple apps hold both keys in the Secure Enclave and need iOS 26 or macOS 26.
+
+Full notes: [docs/release-notes/v2.0.0.md](docs/release-notes/v2.0.0.md)
+
 ## v1.2.4 - 2026-10-27
 
 - Admin tables show 20 rows per page (10 on narrow screens) instead of 3 to 5.

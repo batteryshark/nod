@@ -133,7 +133,13 @@ async fn deliver_inner(state: &AppState, mut job: PushJob, #[cfg(test)] fail_pre
         // unbounded task fanout when Apple's service is unavailable.
         tokio::time::sleep(Duration::from_secs(job.attempts as u64)).await;
     }
-    record_status(state, &job, "failed", Some("delivery attempt limit reached")).await;
+    record_status(
+        state,
+        &job,
+        "failed",
+        Some("delivery attempt limit reached"),
+    )
+    .await;
 }
 
 async fn send_to_provider(
@@ -157,9 +163,9 @@ fn retryable_failure(error: &anyhow::Error) -> bool {
     if let Some(failure) = error.downcast_ref::<DeliveryFailure>() {
         return failure.retryable;
     }
-    error.downcast_ref::<reqwest::Error>().is_some_and(|e| {
-        e.is_timeout() || e.is_connect() || e.is_request() || e.is_body()
-    })
+    error
+        .downcast_ref::<reqwest::Error>()
+        .is_some_and(|e| e.is_timeout() || e.is_connect() || e.is_request() || e.is_body())
 }
 
 async fn clear_rejected_token(state: &AppState, job: &PushJob, device: &Device) {
@@ -310,8 +316,8 @@ mod tests {
 
     async fn queued_request(state: &AppState, devices: usize) -> String {
         for index in 0..devices {
-            sqlx::query("INSERT INTO devices(id,user_id,name,platform,native_app_id,token_hash,push_provider,push_token,last_seen_at,created_at) VALUES(?,'owner','Phone','ios','test.bundle',?,'test','old-token',?,?)")
-                .bind(format!("device-{index}")).bind(format!("hash-{index}")).bind(db::now_string()).bind(db::now_string()).execute(&state.pool).await.unwrap();
+            sqlx::query("INSERT INTO devices(id,user_id,name,platform,native_app_id,token_hash,push_provider,push_token,signing_key_algorithm,last_seen_at,created_at) VALUES(?,'owner','Phone','ios','test.bundle',?,'test','old-token',?,?,?)")
+                .bind(format!("device-{index}")).bind(format!("hash-{index}")).bind(crate::signing::DEFAULT_ALGORITHM).bind(db::now_string()).bind(db::now_string()).execute(&state.pool).await.unwrap();
         }
         let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         let created = db::create_request(

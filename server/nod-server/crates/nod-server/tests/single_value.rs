@@ -404,7 +404,7 @@ async fn run() {
             "signature": {
                 "payload_version": "nod-decision-v2",
                 "key_id": key.key_id(),
-                "algorithm": "p256_ecdsa_sha256",
+                "algorithm": "p256_mldsa65_v1",
                 "nonce": "legacy-v3-nonce-1",
                 "signed_at": signed_at,
                 "request_digest": legacy_digest,

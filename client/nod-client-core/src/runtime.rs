@@ -62,7 +62,7 @@ type Outbox = mpsc::Sender<NodClientMessage>;
 /// keys persisted in the `Store`; Apple injects a `Foreign` backend so signing
 /// happens in the Secure Enclave and no private key is ever persisted by Rust.
 pub enum SignerBackend {
-    /// Software P-256 keys generated and stored by nod-client-core.
+    /// Software signing keys generated and stored by nod-client-core.
     Software,
     /// Host-owned hardware keys (Apple Secure Enclave) reached via a callback.
     Foreign(Arc<dyn ForeignSigner>),
