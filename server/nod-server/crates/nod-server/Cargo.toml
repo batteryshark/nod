@@ -31,7 +31,6 @@ nod-apns-relay = { workspace = true }
 nod-proto = { workspace = true }
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2"] }
-ring = "0.17"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
@@ -48,6 +47,9 @@ unicode-segmentation = "1.13.3"
 uuid = { version = "1.11", features = ["serde", "v4", "v7"] }
 
 [dev-dependencies]
+# Test devices sign with ring so the server's p256 verification is checked
+# against an independent implementation.
+ring = "0.17"
 nod-client-core = { path = "../../../../client/nod-client-core" }
 http-body-util = "0.1"
 tempfile = "3.14"
