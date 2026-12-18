@@ -3,10 +3,6 @@ use axum::{body::Body, http::Request, Router};
 pub(crate) use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use http_body_util::BodyExt;
 use nod_server::{router, AppState, Config};
-pub(crate) use ring::{
-    rand::SystemRandom,
-    signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING},
-};
 pub(crate) use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -140,7 +136,7 @@ impl TestApp {
             "signature".to_string(),
             json!({
                 "key_id": signer.key_id,
-                "algorithm": "p256_ecdsa_sha256",
+                "algorithm": "p256_mldsa65_v1",
                 "nonce": nonce,
                 "signed_at": signed_at,
                 "request_digest": request_digest,
@@ -268,7 +264,7 @@ impl TestApp {
                     "platform": platform,
                     "signing_key": {
                         "key_id": key_id,
-                        "algorithm": "p256_ecdsa_sha256",
+                        "algorithm": "p256_mldsa65_v1",
                         "public_key": key.public_key
                     }
                 })),
@@ -352,7 +348,7 @@ pub(crate) fn test_signing_key_json() -> Value {
     let key = nod_proto::generate_signing_key();
     json!({
         "key_id": format!("test-key-{}", NONCE_COUNTER.fetch_add(1, Ordering::Relaxed)),
-        "algorithm": "p256_ecdsa_sha256",
+        "algorithm": "p256_mldsa65_v1",
         "public_key": key.public_key
     })
 }

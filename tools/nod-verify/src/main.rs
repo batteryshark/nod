@@ -373,9 +373,10 @@ fn load_keys(path: &PathBuf) -> anyhow::Result<Vec<PinnedKey>> {
         .map(|entry| {
             nod_proto::validate_public_key(&entry.public_key).map_err(|_| {
                 anyhow!(
-                    "pinned key {:?} for user {:?} is not a base64url uncompressed P-256 public key",
+                    "pinned key {:?} for user {:?} is not a base64url {} public key",
                     entry.key_id,
-                    entry.user_id
+                    entry.user_id,
+                    nod_proto::DECISION_SIGNING_ALGORITHM
                 )
             })?;
             if entry.user_id.trim().is_empty() || entry.key_id.trim().is_empty() {

@@ -47,9 +47,6 @@ unicode-segmentation = "1.13.3"
 uuid = { version = "1.11", features = ["serde", "v4", "v7"] }
 
 [dev-dependencies]
-# Test devices sign with ring so the server's p256 verification is checked
-# against an independent implementation.
-ring = "0.17"
 nod-client-core = { path = "../../../../client/nod-client-core" }
 http-body-util = "0.1"
 tempfile = "3.14"

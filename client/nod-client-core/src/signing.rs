@@ -25,7 +25,7 @@ pub fn asserted_request_digest(request: &Request) -> Option<&str> {
         .or(request.request_digest.as_deref())
 }
 
-/// A locally stored P-256 signing key (key id + base64url private key). The
+/// A locally stored software signing key (key id + base64url private key). The
 /// cryptography lives in `nod-proto`; this just wraps the stored key material
 /// and orchestrates option resolution and nonce/timestamp generation.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -54,11 +54,11 @@ impl StoredSigningKey {
 pub trait DeviceSigner: Send + Sync {
     /// The server-registered key id echoed back in every decision.
     fn key_id(&self) -> String;
-    /// The signature algorithm id. Both paths are P-256 ECDSA / SHA-256.
+    /// The signature algorithm id. Both paths sign with P-256 and ML-DSA-65.
     fn algorithm(&self) -> String {
         DECISION_SIGNING_ALGORITHM.to_string()
     }
-    /// base64url uncompressed (x9.63) P-256 public key, sent at enrollment.
+    /// base64url composite public key, sent at enrollment.
     fn public_key(&self) -> Result<String>;
     /// Sign the canonical decision payload bytes; returns a base64url DER ECDSA
     /// signature. For the Secure Enclave this is the only step that crosses into
@@ -226,7 +226,7 @@ pub struct DecisionSigningRequest<'a> {
 #[derive(Debug, Clone)]
 pub struct ForeignSignerKey {
     pub key_id: String,
-    /// base64url uncompressed (x9.63) P-256 public key.
+    /// base64url composite public key.
     pub public_key: String,
 }
 
@@ -702,7 +702,7 @@ mod tests {
     }
 
     #[test]
-    fn generated_public_key_uses_uncompressed_x963_bytes() {
+    fn generated_public_key_is_the_composite_the_server_enrolls() {
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
         let key = StoredSigningKey::generate();
@@ -713,8 +713,8 @@ mod tests {
             .decode(public_key.public_key)
             .expect("public key should be base64url encoded");
 
-        assert_eq!(bytes.len(), 65);
-        assert_eq!(bytes[0], 4);
+        assert_eq!(bytes.len(), nod_proto::COMPOSITE_PUBLIC_KEY_LENGTH);
+        assert_eq!(bytes[0], nod_proto::COMPOSITE_VERSION);
     }
 
     /// A `ForeignSigner` (the Secure Enclave seam) must drive the exact same

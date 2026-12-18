@@ -1,9 +1,11 @@
-//! Canonical request digest, decision signing payload, and the P-256 signing
-//! crypto — the byte-exact contract that clients sign and the server verifies.
+//! Canonical request digest, decision signing payload, and the signing crypto —
+//! the byte-exact contract that clients sign and the server verifies.
 //!
-//! Previously this lived twice and across two crypto stacks (the server verified
-//! with `ring`, clients signed with `p256`). It is now the single channel of
-//! truth, standardized on pure-Rust `p256` so it cross-compiles cleanly into the
+//! A decision is signed twice, by a P-256 key and by an ML-DSA-65 key, and both
+//! signatures must verify (`p256_mldsa65_v1`). Forging one needs a break of
+//! both: the classical curve and the post-quantum lattice scheme. Apple devices
+//! hold both keys in the Secure Enclave and only verify here; software clients
+//! sign here. Pure-Rust `p256` and `ml-dsa` cross-compile cleanly into the
 //! Apple clients via UniFFI.
 //!
 //! Every formatting choice in the canonical strings is load-bearing: millisecond
@@ -13,11 +15,12 @@
 //! changes must be caught by the protocol-freeze vectors (see the tests below).
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use ml_dsa::MlDsa65;
 use p256::ecdsa::{
     signature::{Signer, Verifier},
     Signature, SigningKey, VerifyingKey,
 };
-use rand_core::OsRng;
+use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
 
 use crate::request::{OptionKind, Request};
@@ -43,12 +46,26 @@ pub const LEGACY_STRUCTURED_REQUEST_DIGEST_VERSION: &str = "nod-request-v2";
 /// Version tag prefixing the decision signing payload.
 pub const DECISION_PAYLOAD_VERSION: &str = "nod-decision-v1";
 
-/// Length of an uncompressed SEC1 P-256 public key (`0x04 || X || Y`).
-pub const UNCOMPRESSED_P256_PUBLIC_KEY_LENGTH: usize = 65;
-/// Leading byte of an uncompressed SEC1 point.
-pub const UNCOMPRESSED_P256_PUBLIC_KEY_PREFIX: u8 = 4;
+/// Leading byte of every composite key and signature. A different layout or
+/// algorithm pair gets a new value and a new algorithm name.
+pub const COMPOSITE_VERSION: u8 = 1;
+/// Domain separation for both halves: the ML-DSA context string, and a prefix
+/// (followed by one zero byte) on what the P-256 key signs. A signature made
+/// for this scheme cannot be replayed as a bare signature of either kind.
+pub const COMPOSITE_LABEL: &[u8] = b"nod-composite-p256-mldsa65-v1";
+/// Uncompressed SEC1 P-256 public key (`0x04 || X || Y`).
+pub const P256_PUBLIC_KEY_LENGTH: usize = 65;
+/// FIPS 204 ML-DSA-65 encoded public key.
+pub const MLDSA65_PUBLIC_KEY_LENGTH: usize = 1952;
+/// FIPS 204 ML-DSA-65 signature.
+pub const MLDSA65_SIGNATURE_LENGTH: usize = 3309;
+/// `version || p256_public_key || mldsa65_public_key`.
+pub const COMPOSITE_PUBLIC_KEY_LENGTH: usize =
+    1 + P256_PUBLIC_KEY_LENGTH + MLDSA65_PUBLIC_KEY_LENGTH;
+/// `version || p256_scalar || mldsa65_seed`. Software clients only.
+const COMPOSITE_PRIVATE_KEY_LENGTH: usize = 1 + 32 + 32;
 
-/// Errors from canonicalization or P-256 signing/verification.
+/// Errors from canonicalization or signing/verification.
 #[derive(Debug, thiserror::Error)]
 pub enum SigningError {
     #[error("invalid value signing input: {0}")]
@@ -67,7 +84,7 @@ pub enum SigningError {
     InvalidRecipientCommitment,
 }
 
-/// A freshly generated P-256 signing key, both halves base64url (no padding).
+/// A freshly generated software signing key, both halves base64url (no padding).
 pub struct SigningKeyPair {
     pub private_key: String,
     pub public_key: String,
@@ -294,85 +311,169 @@ pub fn is_value_request(answer_field_present: bool, signing_version: Option<&str
         || signing_version == Some(crate::value_signing::LEGACY_VALUE_REQUEST_DIGEST_VERSION)
 }
 
-// --- P-256 signing crypto ----------------------------------------------------
+// --- Signing crypto: P-256 and ML-DSA-65, both required ----------------------
+//
+//   public key  = version || p256 SEC1 uncompressed (65) || ML-DSA-65 key (1952)
+//   signature   = version || u16_be(len) || p256 DER (len) || ML-DSA-65 sig (3309)
+//   private key = version || p256 scalar (32) || ML-DSA-65 seed (32)
+//
+// All base64url without padding. The P-256 half signs LABEL || 0x00 || payload;
+// the ML-DSA half signs payload with LABEL as its FIPS 204 context.
 
-/// Generate a new P-256 software signing key. Clients backed by hardware keys
-/// (e.g. Secure Enclave) supply their own public key and only need
-/// [`verify_payload`]/[`decision_signing_payload`].
+struct SoftwareKey {
+    p256: SigningKey,
+    mldsa: ml_dsa::SigningKey<MlDsa65>,
+}
+
+/// Generate a new software signing key. Clients backed by hardware keys (the
+/// Secure Enclave) build their own public key and signature with
+/// [`compose_public_key`] / [`compose_signature`]'s layout.
 pub fn generate_signing_key() -> SigningKeyPair {
-    let signing_key = SigningKey::random(&mut OsRng);
+    let mut private_key = vec![COMPOSITE_VERSION];
+    private_key.extend_from_slice(&SigningKey::random(&mut OsRng).to_bytes());
+    let mut seed = [0u8; 32];
+    OsRng.fill_bytes(&mut seed);
+    private_key.extend_from_slice(&seed);
+    let private_key = URL_SAFE_NO_PAD.encode(private_key);
+    let public_key = public_key_for(&private_key).expect("freshly generated key is valid");
     SigningKeyPair {
-        private_key: URL_SAFE_NO_PAD.encode(signing_key.to_bytes()),
-        public_key: encode_public_key(&signing_key),
+        private_key,
+        public_key,
     }
 }
 
-/// Derive the uncompressed base64url public key for a base64url private key.
+/// Derive the base64url composite public key for a base64url private key.
 pub fn public_key_for(private_key_b64: &str) -> Result<String, SigningError> {
-    Ok(encode_public_key(&decode_signing_key(private_key_b64)?))
+    let key = decode_signing_key(private_key_b64)?;
+    compose_public_key(
+        key.p256.verifying_key().to_encoded_point(false).as_bytes(),
+        key.mldsa.expanded_key().verifying_key().encode().as_slice(),
+    )
 }
 
-/// Sign a canonical payload, returning a base64url DER signature.
+/// Sign a canonical payload with both keys, returning a base64url composite
+/// signature.
 pub fn sign_payload(private_key_b64: &str, payload: &[u8]) -> Result<String, SigningError> {
-    let signing_key = decode_signing_key(private_key_b64)?;
-    let signature: Signature = signing_key.sign(payload);
-    Ok(URL_SAFE_NO_PAD.encode(signature.to_der().as_bytes()))
+    let key = decode_signing_key(private_key_b64)?;
+    let p256: Signature = key.p256.sign(&p256_signing_input(payload));
+    // FIPS 204's deterministic variant: no reliance on the RNG at signing time.
+    // Every payload carries a fresh nonce, so signatures still never repeat.
+    let mldsa = key
+        .mldsa
+        .expanded_key()
+        .sign_deterministic(payload, COMPOSITE_LABEL)
+        .map_err(|_| SigningError::InvalidPrivateKey)?;
+    compose_signature(p256.to_der().as_bytes(), mldsa.encode().as_slice())
 }
 
-/// Verify a base64url DER signature over a payload with a base64url uncompressed
-/// public key. `from_sec1_bytes` performs full point validation (rejecting
-/// off-curve keys), which is stricter than the previous `ring`-based path.
+/// Verify a base64url composite signature over a payload with a base64url
+/// composite public key. Both the P-256 and the ML-DSA-65 signature must verify.
 pub fn verify_payload(
     public_key_b64: &str,
     payload: &[u8],
     signature_b64: &str,
 ) -> Result<(), SigningError> {
-    let public_key = decode_public_key(public_key_b64)?;
-    let verifying_key =
-        VerifyingKey::from_sec1_bytes(&public_key).map_err(|_| SigningError::InvalidPublicKey)?;
-    let signature_bytes = URL_SAFE_NO_PAD
+    let (p256_key, mldsa_key) = decode_public_key(public_key_b64)?;
+    let bytes = URL_SAFE_NO_PAD
         .decode(signature_b64)
         .map_err(|_| SigningError::InvalidSignatureEncoding)?;
-    let signature = Signature::from_der(&signature_bytes)
+    let (p256_der, mldsa_sig) =
+        split_signature(&bytes).ok_or(SigningError::InvalidSignatureEncoding)?;
+    let p256_sig =
+        Signature::from_der(p256_der).map_err(|_| SigningError::InvalidSignatureEncoding)?;
+    let mldsa_sig = ml_dsa::Signature::<MlDsa65>::try_from(mldsa_sig)
         .map_err(|_| SigningError::InvalidSignatureEncoding)?;
-    verifying_key
-        .verify(payload, &signature)
-        .map_err(|_| SigningError::SignatureMismatch)
+    // Check both before answering, so a failure does not say which half failed.
+    let p256_ok = p256_key
+        .verify(&p256_signing_input(payload), &p256_sig)
+        .is_ok();
+    let mldsa_ok = mldsa_key.verify_with_context(payload, COMPOSITE_LABEL, &mldsa_sig);
+    if p256_ok && mldsa_ok {
+        Ok(())
+    } else {
+        Err(SigningError::SignatureMismatch)
+    }
 }
 
-/// Validate that a base64url string is a well-formed uncompressed P-256 key.
+/// Validate that a base64url string is a well-formed composite public key.
 pub fn validate_public_key(public_key_b64: &str) -> Result<(), SigningError> {
     decode_public_key(public_key_b64).map(|_| ())
 }
 
-fn encode_public_key(signing_key: &SigningKey) -> String {
-    URL_SAFE_NO_PAD.encode(
-        signing_key
-            .verifying_key()
-            .to_encoded_point(false)
-            .as_bytes(),
-    )
+/// Join a P-256 SEC1 uncompressed public key and an ML-DSA-65 public key.
+pub fn compose_public_key(p256_sec1: &[u8], mldsa65: &[u8]) -> Result<String, SigningError> {
+    if p256_sec1.len() != P256_PUBLIC_KEY_LENGTH || mldsa65.len() != MLDSA65_PUBLIC_KEY_LENGTH {
+        return Err(SigningError::InvalidPublicKey);
+    }
+    let encoded = URL_SAFE_NO_PAD.encode([&[COMPOSITE_VERSION], p256_sec1, mldsa65].concat());
+    validate_public_key(&encoded)?;
+    Ok(encoded)
 }
 
-fn decode_signing_key(private_key_b64: &str) -> Result<SigningKey, SigningError> {
+/// Join a P-256 DER signature and an ML-DSA-65 signature.
+pub fn compose_signature(p256_der: &[u8], mldsa65: &[u8]) -> Result<String, SigningError> {
+    let der_len =
+        u16::try_from(p256_der.len()).map_err(|_| SigningError::InvalidSignatureEncoding)?;
+    if mldsa65.len() != MLDSA65_SIGNATURE_LENGTH {
+        return Err(SigningError::InvalidSignatureEncoding);
+    }
+    Ok(URL_SAFE_NO_PAD.encode(
+        [
+            &[COMPOSITE_VERSION],
+            der_len.to_be_bytes().as_slice(),
+            p256_der,
+            mldsa65,
+        ]
+        .concat(),
+    ))
+}
+
+/// The bytes the P-256 half signs for `payload`.
+pub fn p256_signing_input(payload: &[u8]) -> Vec<u8> {
+    [COMPOSITE_LABEL, &[0], payload].concat()
+}
+
+fn split_signature(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (&version, rest) = bytes.split_first()?;
+    let (der_len, rest) = rest.split_first_chunk::<2>()?;
+    let der_len = usize::from(u16::from_be_bytes(*der_len));
+    if version != COMPOSITE_VERSION || rest.len() != der_len + MLDSA65_SIGNATURE_LENGTH {
+        return None;
+    }
+    Some(rest.split_at(der_len))
+}
+
+fn decode_signing_key(private_key_b64: &str) -> Result<SoftwareKey, SigningError> {
     let bytes = URL_SAFE_NO_PAD
         .decode(private_key_b64)
         .map_err(|_| SigningError::InvalidPrivateKey)?;
-    SigningKey::from_slice(&bytes).map_err(|_| SigningError::InvalidPrivateKey)
+    if bytes.len() != COMPOSITE_PRIVATE_KEY_LENGTH || bytes[0] != COMPOSITE_VERSION {
+        return Err(SigningError::InvalidPrivateKey);
+    }
+    let seed = ml_dsa::Seed::try_from(&bytes[33..]).map_err(|_| SigningError::InvalidPrivateKey)?;
+    Ok(SoftwareKey {
+        p256: SigningKey::from_slice(&bytes[1..33]).map_err(|_| SigningError::InvalidPrivateKey)?,
+        mldsa: ml_dsa::SigningKey::from_seed(&seed),
+    })
 }
 
-fn decode_public_key(public_key_b64: &str) -> Result<Vec<u8>, SigningError> {
+/// `from_sec1_bytes` performs full point validation (rejecting off-curve keys).
+fn decode_public_key(
+    public_key_b64: &str,
+) -> Result<(VerifyingKey, ml_dsa::VerifyingKey<MlDsa65>), SigningError> {
     let bytes = URL_SAFE_NO_PAD
         .decode(public_key_b64)
         .map_err(|_| SigningError::InvalidPublicKey)?;
-    match bytes.as_slice() {
-        [UNCOMPRESSED_P256_PUBLIC_KEY_PREFIX, ..]
-            if bytes.len() == UNCOMPRESSED_P256_PUBLIC_KEY_LENGTH =>
-        {
-            Ok(bytes)
-        }
-        _ => Err(SigningError::InvalidPublicKey),
+    if bytes.len() != COMPOSITE_PUBLIC_KEY_LENGTH || bytes[0] != COMPOSITE_VERSION {
+        return Err(SigningError::InvalidPublicKey);
     }
+    let (p256, mldsa) = bytes[1..].split_at(P256_PUBLIC_KEY_LENGTH);
+    let mldsa = ml_dsa::EncodedVerifyingKey::<MlDsa65>::try_from(mldsa)
+        .map_err(|_| SigningError::InvalidPublicKey)?;
+    Ok((
+        VerifyingKey::from_sec1_bytes(p256).map_err(|_| SigningError::InvalidPublicKey)?,
+        ml_dsa::VerifyingKey::decode(&mldsa),
+    ))
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -632,11 +733,106 @@ mod tests {
     }
 
     #[test]
-    fn generated_public_key_is_uncompressed_p256() {
+    fn generated_public_key_is_composite() {
         let keys = generate_signing_key();
         validate_public_key(&keys.public_key).unwrap();
         let bytes = URL_SAFE_NO_PAD.decode(keys.public_key).unwrap();
-        assert_eq!(bytes.len(), UNCOMPRESSED_P256_PUBLIC_KEY_LENGTH);
-        assert_eq!(bytes[0], UNCOMPRESSED_P256_PUBLIC_KEY_PREFIX);
+        assert_eq!(bytes.len(), COMPOSITE_PUBLIC_KEY_LENGTH);
+        assert_eq!(bytes[0], COMPOSITE_VERSION);
+        assert_eq!(bytes[1], 4, "P-256 half is an uncompressed SEC1 point");
+    }
+
+    #[test]
+    fn bare_p256_key_is_rejected() {
+        let p256 = SigningKey::random(&mut OsRng);
+        let bare = URL_SAFE_NO_PAD.encode(p256.verifying_key().to_encoded_point(false).as_bytes());
+        assert!(matches!(
+            validate_public_key(&bare).unwrap_err(),
+            SigningError::InvalidPublicKey
+        ));
+    }
+
+    /// Split a composite signature into (p256 DER, ML-DSA) halves.
+    fn halves(signature: &str) -> (Vec<u8>, Vec<u8>) {
+        let bytes = URL_SAFE_NO_PAD.decode(signature).unwrap();
+        let (der, mldsa) = split_signature(&bytes).unwrap();
+        (der.to_vec(), mldsa.to_vec())
+    }
+
+    #[test]
+    fn verify_needs_both_halves_from_the_enrolled_key() {
+        let ours = generate_signing_key();
+        let theirs = generate_signing_key();
+        let (our_p256, our_mldsa) = halves(&sign_payload(&ours.private_key, b"msg").unwrap());
+        let (their_p256, their_mldsa) = halves(&sign_payload(&theirs.private_key, b"msg").unwrap());
+
+        // A valid P-256 half with someone else's ML-DSA half, and the reverse.
+        for (p256, mldsa) in [(&our_p256, &their_mldsa), (&their_p256, &our_mldsa)] {
+            let mixed = compose_signature(p256, mldsa).unwrap();
+            assert!(matches!(
+                verify_payload(&ours.public_key, b"msg", &mixed).unwrap_err(),
+                SigningError::SignatureMismatch
+            ));
+        }
+        let whole = compose_signature(&our_p256, &our_mldsa).unwrap();
+        verify_payload(&ours.public_key, b"msg", &whole).unwrap();
+    }
+
+    #[test]
+    fn p256_half_is_domain_separated() {
+        // A P-256 signature over the bare payload (what the retired
+        // `p256_mldsa65_v1` scheme produced) is not a valid first half.
+        let keys = generate_signing_key();
+        let key = decode_signing_key(&keys.private_key).unwrap();
+        let bare: Signature = key.p256.sign(b"msg");
+        let (_, mldsa) = halves(&sign_payload(&keys.private_key, b"msg").unwrap());
+        let forged = compose_signature(bare.to_der().as_bytes(), &mldsa).unwrap();
+        assert!(matches!(
+            verify_payload(&keys.public_key, b"msg", &forged).unwrap_err(),
+            SigningError::SignatureMismatch
+        ));
+    }
+
+    #[test]
+    fn malformed_signatures_are_rejected() {
+        let keys = generate_signing_key();
+        let good = URL_SAFE_NO_PAD
+            .decode(sign_payload(&keys.private_key, b"msg").unwrap())
+            .unwrap();
+        let mut wrong_version = good.clone();
+        wrong_version[0] = COMPOSITE_VERSION + 1;
+        let mut trailing = good.clone();
+        trailing.push(0);
+        let truncated = good[..good.len() - 1].to_vec();
+        let mut long_der = good.clone();
+        long_der[1] = 0xff;
+        for bad in [
+            wrong_version,
+            trailing,
+            truncated,
+            long_der,
+            vec![],
+            vec![1],
+        ] {
+            assert!(matches!(
+                verify_payload(&keys.public_key, b"msg", &URL_SAFE_NO_PAD.encode(bad)).unwrap_err(),
+                SigningError::InvalidSignatureEncoding
+            ));
+        }
+    }
+
+    /// A signature made by Apple CryptoKit with both keys in a Mac's Secure
+    /// Enclave. Pins the layout, the P-256 prefix and the ML-DSA context
+    /// against an independent implementation.
+    #[test]
+    fn verifies_a_secure_enclave_signature() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/secure-enclave-signature.json"
+        ))
+        .unwrap();
+        let field = |name: &str| fixture[name].as_str().unwrap();
+        let payload = field("payload").as_bytes();
+        verify_payload(field("public_key"), payload, field("signature")).unwrap();
+        assert!(verify_payload(field("public_key"), b"other", field("signature")).is_err());
     }
 }

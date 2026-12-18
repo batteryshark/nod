@@ -82,6 +82,30 @@ async fn migrate_existing_databases(pool: &SqlitePool) -> anyhow::Result<()> {
     )
     .execute(pool)
     .await?;
+    retire_devices_with_old_signing_keys(pool).await?;
+    Ok(())
+}
+
+/// A device enrolled under a retired signing algorithm can no longer produce a
+/// decision the server accepts. Revoke it so its client is sent back to
+/// enrollment, where it registers a current key. The row and everything it
+/// signed stay in place.
+async fn retire_devices_with_old_signing_keys(pool: &SqlitePool) -> anyhow::Result<()> {
+    let retired = sqlx::query(
+        "UPDATE devices SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), push_token = NULL \
+         WHERE revoked_at IS NULL AND signing_key_algorithm IS NOT ?",
+    )
+    .bind(crate::signing::DEFAULT_ALGORITHM)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if retired > 0 {
+        tracing::warn!(
+            retired,
+            algorithm = crate::signing::DEFAULT_ALGORITHM,
+            "revoked devices enrolled with a retired signing algorithm; re-enroll them"
+        );
+    }
     Ok(())
 }
 
@@ -197,8 +221,12 @@ mod tests {
             .execute(&old).await.unwrap();
         sqlx::query("INSERT INTO requests(id,channel_id,title,summary,body_markdown,fields_json,links_json,status,created_at,updated_at) VALUES('old-request','default','Old','','','[]','[]','pending','2026-09-01T00:00:00.000Z','2026-09-01T00:00:00.000Z')")
             .execute(&old).await.unwrap();
+        sqlx::query("INSERT INTO devices(id,user_id,name,platform,token_hash,signing_key_algorithm,signing_public_key,last_seen_at,created_at) VALUES('current','owner','Mac','macos','current-token-hash',?,'current-public-key','2026-09-01T00:00:00.000Z','2026-09-01T00:00:00.000Z')")
+            .bind(crate::signing::DEFAULT_ALGORITHM).execute(&old).await.unwrap();
         old.close().await;
         let upgraded = connect(&config).await.unwrap();
+        // The row survives, but a device without a current signing key is
+        // revoked: it must enroll again to register one.
         let device: (String, String, Option<String>) = sqlx::query_as(
             "SELECT token_hash,signing_public_key,revoked_at FROM devices WHERE id='installed'",
         )
@@ -206,13 +234,15 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            device,
-            (
-                "preserved-token-hash".to_string(),
-                "preserved-public-key".to_string(),
-                None
-            )
+            (device.0.as_str(), device.1.as_str(), device.2.is_some()),
+            ("preserved-token-hash", "preserved-public-key", true)
         );
+        let current: Option<String> =
+            sqlx::query_scalar("SELECT revoked_at FROM devices WHERE id='current'")
+                .fetch_one(&upgraded)
+                .await
+                .unwrap();
+        assert_eq!(current, None);
         let salt: String =
             sqlx::query_scalar("SELECT recipient_salt FROM requests WHERE id='old-request'")
                 .fetch_one(&upgraded)

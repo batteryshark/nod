@@ -396,12 +396,9 @@ async fn text_capable_options_accept_empty_text() {
 #[tokio::test]
 async fn v1_signed_decision_records_verified_signature() {
     let app = TestApp::new().await;
-    let rng = SystemRandom::new();
-    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
-    let key_pair =
-        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+    let key_pair = nod_proto::generate_signing_key();
     let key_id = "test-signing-key";
-    let public_key = URL_SAFE_NO_PAD.encode(key_pair.public_key().as_ref());
+    let public_key = key_pair.public_key.clone();
 
     let (status, enrollment) = app
         .request(
@@ -424,7 +421,7 @@ async fn v1_signed_decision_records_verified_signature() {
                 "platform": "ios",
                 "signing_key": {
                     "key_id": key_id,
-                    "algorithm": "p256_ecdsa_sha256",
+                    "algorithm": "p256_mldsa65_v1",
                     "public_key": public_key
                 }
             })),
@@ -466,7 +463,7 @@ async fn v1_signed_decision_records_verified_signature() {
         signed_at,
         text,
     });
-    let signature = URL_SAFE_NO_PAD.encode(key_pair.sign(&rng, payload.as_bytes()).unwrap());
+    let signature = nod_proto::sign_payload(&key_pair.private_key, payload.as_bytes()).unwrap();
 
     let (status, resolved) = app
         .request(
@@ -477,7 +474,7 @@ async fn v1_signed_decision_records_verified_signature() {
                 "text": text,
                 "signature": {
                     "key_id": key_id,
-                    "algorithm": "p256_ecdsa_sha256",
+                    "algorithm": "p256_mldsa65_v1",
                     "nonce": nonce,
                     "signed_at": signed_at,
                     "request_digest": request_digest,
@@ -537,7 +534,7 @@ async fn v1_signed_decision_records_verified_signature() {
         text,
     });
     let legacy_signature =
-        URL_SAFE_NO_PAD.encode(key_pair.sign(&rng, legacy_payload.as_bytes()).unwrap());
+        nod_proto::sign_payload(&key_pair.private_key, legacy_payload.as_bytes()).unwrap();
     let (status, legacy_resolved) = app
         .request(
             Method::POST,
@@ -547,7 +544,7 @@ async fn v1_signed_decision_records_verified_signature() {
                 "text": text,
                 "signature": {
                     "key_id": key_id,
-                    "algorithm": "p256_ecdsa_sha256",
+                    "algorithm": "p256_mldsa65_v1",
                     "nonce": legacy_nonce,
                     "signed_at": signed_at,
                     "request_digest": legacy_digest,
@@ -695,12 +692,9 @@ async fn device_can_dismiss_request_without_options() {
 #[tokio::test]
 async fn device_can_sign_dismiss_for_request_without_options() {
     let app = TestApp::new().await;
-    let rng = SystemRandom::new();
-    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
-    let key_pair =
-        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+    let key_pair = nod_proto::generate_signing_key();
     let key_id = "test-dismiss-signing-key";
-    let public_key = URL_SAFE_NO_PAD.encode(key_pair.public_key().as_ref());
+    let public_key = key_pair.public_key.clone();
 
     let (status, enrollment) = app
         .request(
@@ -723,7 +717,7 @@ async fn device_can_sign_dismiss_for_request_without_options() {
                 "platform": "ios",
                 "signing_key": {
                     "key_id": key_id,
-                    "algorithm": "p256_ecdsa_sha256",
+                    "algorithm": "p256_mldsa65_v1",
                     "public_key": public_key
                 }
             })),
@@ -765,7 +759,7 @@ async fn device_can_sign_dismiss_for_request_without_options() {
         signed_at,
         text: "",
     });
-    let signature = URL_SAFE_NO_PAD.encode(key_pair.sign(&rng, payload.as_bytes()).unwrap());
+    let signature = nod_proto::sign_payload(&key_pair.private_key, payload.as_bytes()).unwrap();
 
     let (status, resolved) = app
         .request(
@@ -775,7 +769,7 @@ async fn device_can_sign_dismiss_for_request_without_options() {
             Some(json!({
                 "signature": {
                     "key_id": key_id,
-                    "algorithm": "p256_ecdsa_sha256",
+                    "algorithm": "p256_mldsa65_v1",
                     "nonce": nonce,
                     "signed_at": signed_at,
                     "request_digest": request_digest,
@@ -794,14 +788,14 @@ async fn device_can_sign_dismiss_for_request_without_options() {
 }
 
 #[tokio::test]
-async fn enrollment_rejects_compact_signing_public_key_without_consuming_code() {
+async fn enrollment_rejects_retired_p256_public_key_without_consuming_code() {
     let app = TestApp::new().await;
-    let rng = SystemRandom::new();
-    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
-    let key_pair =
-        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+    let key_pair = nod_proto::generate_signing_key();
     let key_id = "test-compact-signing-key";
-    let compact_public_key = URL_SAFE_NO_PAD.encode(&key_pair.public_key().as_ref()[1..]);
+    // The bare P-256 key that `p256_ecdsa_sha256` devices enrolled with.
+    let composite = URL_SAFE_NO_PAD.decode(&key_pair.public_key).unwrap();
+    let retired_public_key =
+        URL_SAFE_NO_PAD.encode(&composite[1..1 + nod_proto::P256_PUBLIC_KEY_LENGTH]);
 
     let (status, enrollment) = app
         .request(
@@ -824,15 +818,15 @@ async fn enrollment_rejects_compact_signing_public_key_without_consuming_code() 
                 "platform": "ios",
                 "signing_key": {
                     "key_id": key_id,
-                    "algorithm": "p256_ecdsa_sha256",
-                    "public_key": compact_public_key
+                    "algorithm": "p256_mldsa65_v1",
+                    "public_key": retired_public_key
                 }
             })),
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
 
-    let public_key = URL_SAFE_NO_PAD.encode(key_pair.public_key().as_ref());
+    let public_key = key_pair.public_key.clone();
     let (status, enrolled) = app
         .request(
             Method::POST,
@@ -844,7 +838,7 @@ async fn enrollment_rejects_compact_signing_public_key_without_consuming_code() 
                 "platform": "ios",
                 "signing_key": {
                     "key_id": key_id,
-                    "algorithm": "p256_ecdsa_sha256",
+                    "algorithm": "p256_mldsa65_v1",
                     "public_key": public_key
                 }
             })),
@@ -964,13 +958,10 @@ async fn private_device_views_omit_v1_digest_while_legacy_receipts_still_verify(
     app.create_user("paul", "Paul").await;
     app.create_user("maya", "Maya").await;
 
-    // Paul's device registers a P-256 signing key.
-    let rng = SystemRandom::new();
-    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
-    let key_pair =
-        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+    // Paul's device registers a signing key.
+    let key_pair = nod_proto::generate_signing_key();
     let key_id = "paul-signing-key";
-    let public_key = URL_SAFE_NO_PAD.encode(key_pair.public_key().as_ref());
+    let public_key = key_pair.public_key.clone();
     let (status, enrollment) = app
         .request(
             Method::POST,
@@ -992,7 +983,7 @@ async fn private_device_views_omit_v1_digest_while_legacy_receipts_still_verify(
                 "platform": "ios",
                 "signing_key": {
                     "key_id": key_id,
-                    "algorithm": "p256_ecdsa_sha256",
+                    "algorithm": "p256_mldsa65_v1",
                     "public_key": public_key
                 }
             })),
@@ -1061,7 +1052,7 @@ async fn private_device_views_omit_v1_digest_while_legacy_receipts_still_verify(
         signed_at,
         text,
     });
-    let signature = URL_SAFE_NO_PAD.encode(key_pair.sign(&rng, payload.as_bytes()).unwrap());
+    let signature = nod_proto::sign_payload(&key_pair.private_key, payload.as_bytes()).unwrap();
     let (status, resolved) = app
         .request(
             Method::POST,
@@ -1071,7 +1062,7 @@ async fn private_device_views_omit_v1_digest_while_legacy_receipts_still_verify(
                 "text": text,
                 "signature": {
                     "key_id": key_id,
-                    "algorithm": "p256_ecdsa_sha256",
+                    "algorithm": "p256_mldsa65_v1",
                     "nonce": nonce,
                     "signed_at": signed_at,
                     "request_digest": device_view_digest,

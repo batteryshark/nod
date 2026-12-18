@@ -205,7 +205,7 @@ network egress as well: copied queues must not reach real destinations.
 
 ## Verifying a decision
 
-The server records every decision with the device's P-256 signature, but an
+The server records every decision with the device's signature, but an
 agent that only reads `/decision` is trusting the server to have checked it. A
 compromised or malicious server can say `"verified": true` about anything.
 `nod-verify` closes that gap: it recomputes the request digest from the create

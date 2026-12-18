@@ -10,10 +10,11 @@
 //! security-critical path. See `ARCHITECTURE_NOTES.md` (repo root) §2 for the
 //! decision record.
 
-/// The only decision-signing algorithm Nod supports: ECDSA over P-256 with
-/// SHA-256 and ASN.1/DER signatures. Lives here because the wire DTOs default to
-/// it and the canonical signing crypto is built around it.
-pub const DECISION_SIGNING_ALGORITHM: &str = "p256_ecdsa_sha256";
+/// The only decision-signing algorithm Nod supports: a P-256 ECDSA signature
+/// and an ML-DSA-65 signature over the same payload, both required. Lives here
+/// because the wire DTOs default to it and the canonical signing crypto is
+/// built around it. See `signing.rs` for the byte layout.
+pub const DECISION_SIGNING_ALGORITHM: &str = "p256_mldsa65_v1";
 
 pub mod answer;
 pub mod attestation;
@@ -45,12 +46,13 @@ pub use request::{
 };
 #[allow(deprecated)]
 pub use signing::{
-    decision_signing_payload, generate_signing_key, is_value_request, public_key_for,
-    recipients_commitment, request_digest, request_digest_for_version,
-    request_digest_legacy_line_snapshot, request_digest_legacy_structured_v2, request_digest_v1,
-    request_digest_v2, sign_payload, validate_public_key, verify_payload, DecisionSigningInput,
-    SigningError, SigningKeyPair, DECISION_PAYLOAD_VERSION,
+    compose_public_key, compose_signature, decision_signing_payload, generate_signing_key,
+    is_value_request, p256_signing_input, public_key_for, recipients_commitment, request_digest,
+    request_digest_for_version, request_digest_legacy_line_snapshot,
+    request_digest_legacy_structured_v2, request_digest_v1, request_digest_v2, sign_payload,
+    validate_public_key, verify_payload, DecisionSigningInput, SigningError, SigningKeyPair,
+    COMPOSITE_LABEL, COMPOSITE_PUBLIC_KEY_LENGTH, COMPOSITE_VERSION, DECISION_PAYLOAD_VERSION,
     LEGACY_LINE_SNAPSHOT_REQUEST_DIGEST_VERSION, LEGACY_STRUCTURED_REQUEST_DIGEST_VERSION,
-    PRIVATE_REQUEST_DIGEST_VERSION, REQUEST_DIGEST_VERSION, UNCOMPRESSED_P256_PUBLIC_KEY_LENGTH,
-    UNCOMPRESSED_P256_PUBLIC_KEY_PREFIX,
+    MLDSA65_PUBLIC_KEY_LENGTH, MLDSA65_SIGNATURE_LENGTH, P256_PUBLIC_KEY_LENGTH,
+    PRIVATE_REQUEST_DIGEST_VERSION, REQUEST_DIGEST_VERSION,
 };

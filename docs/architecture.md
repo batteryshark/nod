@@ -62,7 +62,8 @@ issued as signing contexts; the line-snapshot value is still echoed in the
 legacy top-level field, and all three stay frozen so stored signatures keep
 verifying; see [the signing note](signing.md). Callers must not simply sign a
 supplied digest without checking the displayed content. Apple supplies a
-Secure Enclave signer callback; software P-256 keys are used by desktop/TUI.
+Secure Enclave signer callback holding both keys (P-256 and ML-DSA-65);
+desktop/TUI use software keys of the same two kinds.
 
 Callbacks are unsigned wake-up hints. Each accepted answer atomically queues a
 frozen legacy cumulative payload alongside its immutable individual lifecycle

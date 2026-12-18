@@ -29,6 +29,7 @@ pub use runtime::{
 };
 
 use nod_proto::{
+    compose_public_key as proto_compose_public_key, compose_signature as proto_compose_signature,
     decision_signing_payload as proto_decision_signing_payload,
     request_digest_legacy_line_snapshot as proto_request_digest,
     validate_public_key as proto_validate_public_key, verify_payload as proto_verify_payload,
@@ -39,10 +40,11 @@ use nod_proto::{
 // Decision-signing contract (from nod-proto).
 //
 // This is the **only** place the Swift app gets the request-digest /
-// decision-payload byte construction and P-256 verification, so there is one
-// Rust implementation of the security-critical path. The Secure Enclave still
-// performs the actual signing in Swift; this decides *what* bytes get signed and
-// verifies the result.
+// decision-payload byte construction, the composite key and signature layout,
+// and verification, so there is one Rust implementation of the
+// security-critical path. The Secure Enclave still performs the two signatures
+// in Swift; this decides *what* bytes get signed, packs the result, and
+// verifies it.
 // ---------------------------------------------------------------------------
 
 /// Errors surfaced across the FFI boundary to Swift.
@@ -162,9 +164,35 @@ pub fn decision_signing_payload(
     })
 }
 
-/// Verify a base64url DER signature over `payload` with a base64url uncompressed
-/// P-256 public key. Defense-in-depth: the client can confirm its own Secure
-/// Enclave signature before sending it to the server.
+/// The exact bytes the device's P-256 key signs for `payload`.
+#[uniffi::export]
+pub fn p256_signing_input(payload: Vec<u8>) -> Vec<u8> {
+    nod_proto::p256_signing_input(&payload)
+}
+
+/// The FIPS 204 context string the device's ML-DSA-65 key signs `payload` under.
+#[uniffi::export]
+pub fn mldsa65_signing_context() -> Vec<u8> {
+    nod_proto::COMPOSITE_LABEL.to_vec()
+}
+
+/// Pack a P-256 X9.63 public key and a raw ML-DSA-65 public key into the
+/// base64url device public key the server enrolls.
+#[uniffi::export]
+pub fn compose_public_key(p256: Vec<u8>, mldsa65: Vec<u8>) -> Result<String, SigningFfiError> {
+    Ok(proto_compose_public_key(&p256, &mldsa65)?)
+}
+
+/// Pack a P-256 DER signature and an ML-DSA-65 signature into the base64url
+/// decision signature the server verifies.
+#[uniffi::export]
+pub fn compose_signature(p256_der: Vec<u8>, mldsa65: Vec<u8>) -> Result<String, SigningFfiError> {
+    Ok(proto_compose_signature(&p256_der, &mldsa65)?)
+}
+
+/// Verify a base64url composite signature over `payload` with a base64url
+/// composite public key. Defense-in-depth: the client can confirm its own
+/// Secure Enclave signature before sending it to the server.
 #[uniffi::export]
 pub fn verify_payload(
     public_key: String,
@@ -178,7 +206,7 @@ pub fn verify_payload(
     )?)
 }
 
-/// Validate that a base64url string is a well-formed uncompressed P-256 key.
+/// Validate that a base64url string is a well-formed composite device key.
 #[uniffi::export]
 pub fn validate_public_key(public_key: String) -> Result<(), SigningFfiError> {
     Ok(proto_validate_public_key(&public_key)?)

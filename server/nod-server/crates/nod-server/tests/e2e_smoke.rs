@@ -140,7 +140,7 @@ async fn run_smoke(base_url: &str, admin_token: &str) {
     .await;
     let issuer_token = issuer["token"].as_str().expect("issuer token").to_string();
 
-    // Enroll a device carrying a fresh P-256 signing key.
+    // Enroll a device carrying a fresh signing key.
     let key = generate_signing_key();
     let key_id = format!("smoke-key-{suffix}");
     let enrolled = http
@@ -151,7 +151,7 @@ async fn run_smoke(base_url: &str, admin_token: &str) {
             "platform": "linux",
             "signing_key": {
                 "key_id": key_id,
-                "algorithm": "p256_ecdsa_sha256",
+                "algorithm": "p256_mldsa65_v1",
                 "public_key": key.public_key
             }
         }))
@@ -201,7 +201,7 @@ async fn run_smoke(base_url: &str, admin_token: &str) {
             "platform": "linux",
             "signing_key": {
                 "key_id": format!("smoke-watcher-key-{suffix}"),
-                "algorithm": "p256_ecdsa_sha256",
+                "algorithm": "p256_mldsa65_v1",
                 "public_key": watcher_key.public_key
             }
         }))
@@ -437,7 +437,7 @@ async fn run_smoke(base_url: &str, admin_token: &str) {
             "text": text,
             "signature": {
                 "key_id": key_id,
-                "algorithm": "p256_ecdsa_sha256",
+                "algorithm": "p256_mldsa65_v1",
                 "nonce": nonce,
                 "signed_at": signed_at,
                 "request_digest": request_digest,

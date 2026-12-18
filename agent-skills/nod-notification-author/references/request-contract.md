@@ -137,14 +137,14 @@ The payload contains:
     "actor_device_id": "device_123",
     "signature": {
       "key_id": "device-key-id",
-      "algorithm": "p256_ecdsa_sha256",
+      "algorithm": "p256_mldsa65_v1",
       "nonce": "unique-device-nonce",
       "signed_at": "2026-06-10T16:29:59.000Z",
       "request_digest": "<64 hex chars: digest of the created request>",
       "signing_payload": "nod-decision-v1\nrequest_id:req_123\n…",
-      "signature": "<base64url DER ECDSA signature>",
+      "signature": "<base64url P-256 + ML-DSA-65 signature>",
       "verified": true,
-      "public_key": "<base64url P-256 public key the server attached>"
+      "public_key": "<base64url device public key the server attached>"
     },
     "resolved_at": "2026-06-10T16:30:00.000Z"
   },
