@@ -53,12 +53,10 @@ release's `SHA256SUMS` file.
 ### First five minutes
 
 1. Open `http://localhost:8767/admin` and log in with your admin token.
-2. Mint an **enrollment code** for your user (a `default` channel and an
-   `owner` user are seeded for you; add per-tool channels as you grow).
-3. Open a Nod client (macOS app, Windows app, iOS via TestFlight, or
-   `nod-tui` in a terminal), point it at `http://localhost:8767`, and enter
-   the code.
-4. In the admin panel, create an **issuer token** for your agent or script,
+2. Choose **Add device** and scan the code with your phone, or press **Set up this
+   Mac** (the Mac app from the release page, or your own iPhone build).
+3. Take up the offer of Touch ID, if the page makes one.
+4. In the admin panel, **add a sender** for your agent or script and copy its token,
    then send your first request:
 
    ```bash
@@ -146,8 +144,8 @@ docker run -d --name nod \
   ghcr.io/batteryshark/nod-server:latest
 ```
 
-For Compose (auto-generated admin token, optional APNs relay), use the files
-in [`server/nod-server/`](../server/nod-server/README.md#docker-compose):
+For Compose (auto-generated admin token), use the files
+in [`server/nod-server/`](../server/nod-server/README.md#docker):
 
 ```bash
 server/nod-server/scripts/nod-compose up -d --build
@@ -180,9 +178,8 @@ expose it directly to the internet.
 curl -fsS https://your-nod-host/health
 ```
 
-Also verify authenticated admin access and audit health in **Activity &
-Delivery**. The health endpoint alone does not establish that APNs or audit
-writes work.
+Also sign in to the admin page: it says so at the top when alerts or audit writes
+fail. The health endpoint alone does not establish that either works.
 
 Run the full smoke journey against an isolated instance or during an issuer-write
 maintenance window:
@@ -198,10 +195,9 @@ WebSocket, and submits a signed decision. Its temporary users initially
 subscribe to `default`, so concurrent issuer traffic could include them as
 recipients. Successful cleanup revokes/deletes the temporary resources but
 retains tombstones and audit evidence; failed runs may need manual cleanup.
-For migration rehearsal, use a consistent copy of the database with APNs
-omitted and `NOD_CALLBACK_ALLOWED_ORIGINS` set to an empty value, and expose
-that instance only to the verifier. Disable NATS and isolate APNs/callback/NATS
-network egress as well: copied queues must not reach real destinations.
+For migration rehearsal, use a consistent copy of the database without the
+`NOD_APNS_DIRECT_*` settings, block its outbound network, and expose that
+instance only to the verifier: a copied push queue must not reach real devices.
 
 ## Verifying a decision
 
@@ -214,9 +210,8 @@ the decision fields, and checks the signature against keys the operator pinned
 out of band. It needs no network and never consults the `public_key` the server
 attaches to a receipt.
 
-1. **Pin the device keys once.** Open the admin page's Devices table (or
-   `GET /api/v1/admin/devices`) and record each device's `signing_key_id` and
-   `signing_public_key` into a file the agent can read but the server cannot
+1. **Pin the device keys once.** In the admin page, open **Signing keys** and press
+   **Copy keys.json**. Save it where the agent can read it but the server cannot
    write:
 
    ```json
@@ -235,8 +230,7 @@ attaches to a receipt.
    `created.json`. That is the content the principal was asked to approve; the
    digest is recomputed from it, not from anything fetched later.
 
-3. **Verify before acting.** Save the `/decision` or `/wait` body (or the
-   callback body) as `decision.json` and run:
+3. **Verify before acting.** Save the `/decision` or `/wait` body as `decision.json` and run:
 
    ```bash
    nod-verify --request created.json --decision decision.json --keys keys.json \
@@ -256,9 +250,7 @@ A pass proves the pinned device signed exactly this option on exactly this
 request; it does not prove the nonce was fresh (the server enforces replay) or
 that the device is still enrolled.
 
-## Reliable-edge upgrade and rollback
-
-These are operator steps, not a claim of completed rollout or restore:
+## Upgrade and rollback
 
 1. Freeze a reviewed commit and export its clean committed repository tree as
    the Docker build context. Build with the root context and
@@ -271,114 +263,32 @@ These are operator steps, not a claim of completed rollout or restore:
    defaults and secret files before parsing arguments, even `config` or `ps`.
    Avoid displaying resolved secret-bearing configuration.
 3. Rehearse migration and restore with a consistent copy, private verifier-only
-   binding and APNs/callback/NATS egress disabled. Configuration alone is not
-   sufficient isolation for copied pending side effects.
+   binding and outbound network blocked.
 4. Coordinate a write-maintenance window with sender owners. Stop Nod and its
    restart manager, confirm stopped, then protect a complete consistent volume
    backup (including SQLite WAL/SHM and audit archives), configuration and secret
    files with their permissions. Record snapshot time, image ID and commit.
-5. Start the candidate with the preserved deployment configuration and additive
-   integration settings only if desired. Check HTTP, authenticated Activity,
-   backlog and existing enrolled-client refresh separately. Audit health is not
-   delivery readiness; a connected publisher is not proof of an empty backlog.
+5. Start the candidate with the preserved deployment configuration. Check HTTP,
+   that the admin page reports nothing broken, and that an enrolled client
+   still refreshes.
 6. On rollback, hold writes, stop the upgrade and preserve its data separately.
    Restore a matching pre-upgrade DB/config/secret snapshot into a new volume
    and run the retained matching binary/image. Never point an old image at the
    upgraded DB or overlay a DB/WAL pair. Reconcile intervening decisions,
-   revocations, callbacks and broker effects: restoring SQLite cannot undo
-   external effects. Coordinate consumer/poller rollback with its owner.
-
-Retire Tower's per-request polling only after its owner proves equivalent
-durable consumption/replay, per-user decision handling, origin registration for
-pending requests and duplicate-safe admission. Reconcile handover races and
-avoid two continuation paths; deletion is not asserted here. Preserve existing
-Mac/iOS installation, signing, enrollment and APNs identity; client installation
-remains the operator/principal's decision, not a server-upgrade side effect.
-
-## Optional lifecycle publication
-
-NATS is optional and default-off. Nod continues startup and HTTP/API work when
-the bus is down, disabled or misconfigured; committed lifecycle records stay in
-SQLite. Provision an existing owner-managed stream and server credential; Nod
-does not create or modify streams. Prefer dedicated publish-only permissions
-for `ev.nod.>` plus the reply permissions needed for PubAck. Do not distribute
-broker credentials to clients or use the bus to approve requests.
-
-Configure the URL and exactly one authentication file. For a NATS JWT/seed
-`.creds` file:
-
-```toml
-[integrations.nats]
-url = "tls://broker.example.com:4222"
-expected_stream = "TOWER"
-credentials_file = "/secrets/nod.creds"
-```
-
-For an existing token-authenticated broker, replace `credentials_file` with
-`token_file = "/secrets/nod.token"` in the same table; no JWT rebuild is required.
-The token file holds one nonempty raw token, without whitespace/control
-characters except an optional final LF or CRLF. Do not set both files.
-For a least-privilege user, choose `user = "nod"` plus
-`password_file = "/secrets/nod.password"` instead of either auth file above,
-and `inbox_prefix = "_INBOX_nod"`. Allow only publish `ev.nod.>` and
-subscribe `_INBOX_nod.>`; no JetStream management permissions are needed.
-The publisher sends the expected-stream header and verifies the PubAck;
-the stream must already exist. Password files contain one nonempty line,
-with optional trailing LF/CRLF and no embedded whitespace or controls.
-Files are read only when connecting. Mixed or incomplete authentication
-configuration remains unhealthy without blocking startup or API requests.
-Overrides are `NOD_TOWER_NATS_USER`, `NOD_TOWER_PASSWORD_FILE`,
-`NOD_TOWER_INBOX_PREFIX`, and `NOD_TOWER_NATS_URL` (takes precedence over
-`NOD_NATS_URL`). Unconfigured publishing remains disabled.
-
-Environment overrides are `NOD_NATS_URL`, `NOD_NATS_CREDENTIALS_FILE`,
-`NOD_NATS_TOKEN_FILE`, and
-`NOD_NATS_EXPECTED_STREAM`; the expected stream defaults to `TOWER`. Mount
-credential files read-only and owner-only (`0600`, readable by the service).
-Never place raw broker secrets in TOML, environment values, URL userinfo, query
-or fragment. Configuration diagnostics redact the URL/path and transport errors.
-`credentials_file` parses JWT/seed credentials, while `token_file` reads a raw
-token. File-read/authentication diagnostics use static redacted codes.
-
-Each accepted mutation commits one logical lifecycle record, independent of
-publication. The publisher sends frozen bytes with stable `Nats-Msg-Id`, checks
-the expected stream in PubAck, and retries uncertain outcomes. Transport is
-at-least-once. A broker's ten-minute dedupe window is an optimization, not an
-indefinite exactly-once promise: consumers must durably deduplicate source/event
-IDs and reconcile through protected journal replay after broker eviction.
-
-The local lifecycle journal (including private decision/origin evidence) and
-callback queues survive request pruning independently of broker retention;
-there is no automatic journal expiry. Back them up with SQLite and protect them
-as private evidence. Budget disk space and monitor disk usage, pending/retrying
-counts, oldest backlog age, policy-blocked callbacks and push failures. A full
-disk can reject a mutation atomically rather than accept it without its journal
-obligations. Admin Activity's `integrations` reports publisher state, lifecycle
-total/pending/retrying/max-attempts/oldest-pending and callback
-queued/retrying/blocked/sending/delivered/max-attempts/oldest-pending metrics.
-JSONL health remains independent diagnostic audit; durable queue state is not a
-promise of full per-attempt history or physical disk-loss survival.
+   and revocations: restoring SQLite cannot undo what a sender already did.
 
 ## Advanced: push notifications for iPhone/iPad
 
-Everything above works without Apple Push. The macOS app, Windows app, and TUI
-receive requests over the sync WebSocket, and the iOS app can refresh and
-receive WebSocket updates while it is running. Background and lock-screen iOS
+Everything above works without Apple Push. The macOS app receives requests over
+the sync WebSocket, and the iOS app can refresh and receive WebSocket updates while it is running. Background and lock-screen iOS
 delivery still require APNs; there is no native iOS push path that bypasses
 Apple's push service.
 
-There are two honest iOS shapes:
-
-| Shape | What you run | Tradeoff |
-| --- | --- | --- |
-| Official Nod iOS app + project-operated push relay | Your own Nod server, with iOS background push routed through the project's APNs relay | Easiest for users, but not fully self-hosted because push delivery depends on the project relay |
-| Fully self-hosted iOS | Your Nod server plus your own Apple Developer Program account, bundle id/App ID with push enabled, APNs auth key or certificate, and a production TestFlight/App Store build distributed under your Apple team | More setup, but the APNs credentials and app distribution are yours |
-
-For the fully self-hosted route, configure the matching
-`NOD_APNS_DIRECT_*` settings or the mTLS relay-backed `NOD_APNS_RELAY_*`
-settings. See
-[APNs configuration](../server/nod-server/README.md#push-providers) for the
-direct and relay options.
+Apple only accepts a push for an app from that app's own developer team. To push
+from your server you need your own Apple Developer Program account, a bundle ID
+with push enabled, an APNs auth key, and a build of the app signed by your team
+(TestFlight, App Store, or ad-hoc). Then set the `NOD_APNS_DIRECT_*` values; see
+[Push to the iPhone app](../server/nod-server/README.md#push-to-the-iphone-app).
 
 ## Privacy model in v1
 
@@ -386,16 +296,9 @@ Nod is a self-hostable ownership release: it gives you the server,
 clients, and release artifacts needed to own the decision loop today. It is
 not yet a privacy-preserving hosted-service design. The server operator can
 see request content, options, recipients, decisions, timestamps, delivery
-state, callback URLs, callback audit logs, and server logs. What the operator
+state, and server logs. What the operator
 cannot do is forge an approval that survives [`nod-verify`](#verifying-a-decision)
 against pinned device keys.
-
-Future private-push-relay and content-private-server modes could make limited
-centralization safer for families, companies, and friend groups that do not
-want the operator reading request contents. In those modes, a relay would send
-generic or opaque notifications, and request bodies/options could be encrypted
-for recipient devices while the server still sees routing metadata such as
-recipients, channels, timestamps, and delivery state.
 
 ## Back up and restore a server
 
@@ -424,7 +327,7 @@ Include any SQLite `-wal` and `-shm` files with a stopped database copy. For a
 container, stop it and copy or snapshot the mounted `/data` volume; the
 container image alone is not a backup. Protect backups as secrets: the database
 contains request content, token hashes, device public keys, signature evidence,
-and enrollment state; the audit files contain decisions and callback diagnostics.
+and enrollment state; the audit files contain decisions.
 
 To restore:
 
@@ -435,7 +338,7 @@ To restore:
    database/WAL pair. Never run the old and restored instance concurrently
    against the same database.
 3. Start the same or a newer compatible server version. Check `/health`, log
-   into the admin panel, inspect **Activity**, and verify an enrolled device can
+   into the admin panel, and verify an enrolled device can
    refresh. Compare a known receipt and its signing public key with your
    retained export. Keep the prior data until that check succeeds.
 
@@ -452,44 +355,7 @@ deleted. This tests the data format and restore path; operators should also
 practice restoring their actual backup mechanism. Clients' private signing
 keys live on the clients, so a server backup does not replace a device backup.
 
-## Callback, audit, and delivery policies
-
-These settings and behaviors describe the current source build. Upgrade the
-server and standalone APNs relay together for the added device routing metadata
-and structured delivery errors.
-
-Accepted answers atomically queue callbacks with the decision; create, cancel,
-and expiry do not queue callbacks. Each job freezes the exact legacy cumulative
-payload at that revision (including intermediate per-user `pending` snapshots).
-Delivery runs after commit without delaying the answer response. At most sixteen
-jobs run concurrently; a full pool leaves work queued. A ten-second outer bound
-includes response reading (up to 4 KiB consumed); redirects are disabled.
-All failures retry with persisted attempts and capped backoff, without an
-attempt-ceiling discard. Thirty-second leases are periodically reclaimed after
-expiry. Earlier undelivered revisions block later callbacks for that request.
-
-Receivers should durably deduplicate `Nod-Delivery-Id`; `Nod-Event-Id` and
-`Nod-Request-Revision` identify the accepted event and snapshot revision. A crash
-after remote acceptance can repeat the same delivery. This is not remote
-exactly-once execution. Callbacks remain unsigned hints: authenticate and read
-the decision or protected event evidence before acting.
-
-Restrict callbacks to destinations you control with a top-level TOML setting:
-
-```toml
-callback_allowed_origins = ["https://automation.example.com", "http://127.0.0.1:8080"]
-```
-
-Or set `NOD_CALLBACK_ALLOWED_ORIGINS` to a comma-separated list. Matching uses
-the exact scheme, host, and effective port; entries cannot include credentials,
-paths other than `/`, query strings, or fragments. Callback URLs may have paths
-and queries but cannot contain userinfo. An empty list (or an empty environment
-value) disables callbacks. Omitting this setting preserves the existing
-trusted-issuer policy, allowing any HTTP(S) destination reachable by Nod.
-The current process policy is revalidated before every attempt; configuration
-changes take effect after restart. Blocked jobs remain stored and revalidate
-after 300 seconds. The allowlist does not isolate network egress or pin DNS
-resolution; use an egress firewall when that boundary is required.
+## Audit and delivery policies
 
 Push jobs are stored atomically with request creation and recovered after a
 restart. The server sends at most four concurrently and makes at most three
@@ -498,8 +364,7 @@ transient failures. Permanent APNs rejections do not retry; an invalid-token
 rejection clears that token only if it is still current. A matching registered
 iOS/watchOS device reports push delivery; devices without a usable route or
 token report WebSocket delivery. Push acceptance does not prove the user saw a
-notification. The admin Activity page distinguishes queued, sending, accepted,
-failed, and skipped jobs. After a crash, a send may be retried even if Apple
+notification. Opening a card in the admin page shows what happened on each device. After a crash, a send may be retried even if Apple
 already accepted it; a stable APNs collapse ID reduces duplicate alerts.
 Claims use a generation and a 90-second lease; attempts are reserved atomically
 before sending. Each task is bounded to 60 seconds, each provider call to 15.
@@ -510,7 +375,7 @@ Collapse IDs do not guarantee exactly one physical notification.
 
 The audit log rotates at 16 MiB into uniquely named archives. Rotation keeps
 all archives; operators own archive retention, protected backup, and disk-space
-monitoring. A failed write or rotation makes admin Activity report unhealthy
+monitoring. A failed write or rotation makes the admin page report it
 until restart, because later writes cannot repair a lost entry. Audit writes
 are flushed but are not a transaction with SQLite and do not claim power-loss
 durability. Decision receipts and device verification keys also remain in

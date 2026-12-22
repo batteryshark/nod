@@ -9,6 +9,8 @@ mod devices;
 mod experience;
 #[path = "api/issuer.rs"]
 mod issuer;
+#[path = "api/panel.rs"]
+mod panel;
 #[path = "api/recipients.rs"]
 mod recipients;
 #[path = "api/requests.rs"]

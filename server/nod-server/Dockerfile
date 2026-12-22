@@ -5,10 +5,6 @@ ARG RUST_VERSION=1.94
 FROM rust:${RUST_VERSION}-slim AS build
 WORKDIR /app
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends pkg-config libssl-dev ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-
 # Whole workspace (trimmed by .dockerignore). Only nod-server and its deps
 # (including nod-proto) are compiled; the client crates are resolved, not built.
 COPY . .

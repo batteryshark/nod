@@ -4,11 +4,8 @@
 //! and the canonical signing contract: `nod-request-v1`/`nod-decision-v1` for
 //! ordinary cards and `nod-request-v2`/`nod-decision-v2` for value cards. Older
 //! encoders stay frozen for verification only.
-//! The server and every Rust client depend on it directly; Swift and TypeScript
-//! types are generated from it (typeshare) and the signing crypto is shared into
-//! the Apple clients via UniFFI, so there is exactly one implementation of the
-//! security-critical path. See `ARCHITECTURE_NOTES.md` (repo root) §2 for the
-//! decision record.
+//! The server depends on it directly and the Apple apps reach it through UniFFI,
+//! so there is exactly one implementation of the security-critical path.
 
 /// The only decision-signing algorithm Nod supports: a P-256 ECDSA signature
 /// and an ML-DSA-65 signature over the same payload, both required. Lives here
@@ -17,7 +14,7 @@
 pub const DECISION_SIGNING_ALGORITHM: &str = "p256_mldsa65_v1";
 
 pub mod answer;
-pub mod attestation;
+pub mod card;
 pub mod decision;
 pub mod notification;
 mod preferences;
@@ -28,7 +25,7 @@ pub mod signing;
 pub mod value_signing;
 
 pub use answer::{AnswerChoice, AnswerField, AnswerValue};
-pub use attestation::{DeviceAttestationStatus, DeviceAttestationSummary};
+pub use card::{card_digest, card_matches, card_text, CARD_VERSION};
 pub use decision::{
     Decision, DecisionSignature, DecisionSignatureRecord, SubmitDecisionRequest, UserDecision,
 };
@@ -42,7 +39,6 @@ pub use receipt::{
 pub use request::{
     CardField, CardLink, CreateDecisionRequest, CreatedDecisionRequest, DecisionResolution,
     OptionKind, Request, RequestNotification, RequestOption, RequestSigningContext, RequestStatus,
-    RiskAdvice, RiskLevel,
 };
 #[allow(deprecated)]
 pub use signing::{

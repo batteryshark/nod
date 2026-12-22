@@ -58,7 +58,11 @@ pub fn verify_value_decision_signature(
     // this card: dispatch on the answer field, and on the decision payload tag
     // stored with the signature (nod-decision-v2 selects the value family).
     let wire = request.to_wire();
-    let mut candidates: Vec<String> = Vec::new();
+    let mut candidates: Vec<String> = wire
+        .card
+        .iter()
+        .map(|text| nod_proto::card_digest(text))
+        .collect();
     if let Some(field) = &request.answer_field {
         let commitment = wire
             .signing

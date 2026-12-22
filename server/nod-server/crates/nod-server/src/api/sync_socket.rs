@@ -10,6 +10,10 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{interval, timeout, Duration};
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const AUTHORIZATION_CHECK: Duration = Duration::from_secs(15);
+/// Makes every client refetch its whole inbox. Broadcasts, lag recovery and
+/// reconnects already keep it current, so this only covers a missed broadcast.
+const SAFETY_RESYNC: Duration = Duration::from_secs(15 * 60);
 
 use crate::{auth, error::ApiError, models::SyncEnvelope, state::AppState, sync};
 
@@ -43,6 +47,7 @@ pub(super) async fn sync_socket(
 enum SyncUpdate {
     Broadcast(SyncEnvelope),
     Lagged(u64),
+    AuthorizationCheck,
     PeriodicResync,
 }
 
@@ -54,10 +59,12 @@ pub(super) async fn handle_socket(
     value_capable: bool,
 ) {
     let mut rx = state.sync.subscribe();
-    let mut authorization_check = interval(Duration::from_secs(15));
-    // Authorization is checked before hello below. Avoid an immediate extra
-    // snapshot request: the first safety-net resync is due after 15 seconds.
+    // An interval's first tick is immediate; authorization is checked before
+    // hello below, and the client fetches a snapshot after it.
+    let mut authorization_check = interval(AUTHORIZATION_CHECK);
     authorization_check.tick().await;
+    let mut safety_resync = interval(SAFETY_RESYNC);
+    safety_resync.tick().await;
     let (mut sender, mut receiver) = socket.split();
     let Ok(device) = crate::db::get_device(&state.pool, &device_id).await else {
         return;
@@ -77,7 +84,8 @@ pub(super) async fn handle_socket(
                 Err(RecvError::Lagged(skipped)) => SyncUpdate::Lagged(skipped),
                 Err(RecvError::Closed) => break,
             },
-            _ = authorization_check.tick() => SyncUpdate::PeriodicResync,
+            _ = authorization_check.tick() => SyncUpdate::AuthorizationCheck,
+            _ = safety_resync.tick() => SyncUpdate::PeriodicResync,
             incoming = receiver.next() => match incoming {
                 Some(Ok(Message::Close(_))) | None => break,
                 Some(Ok(_)) => continue,
@@ -92,6 +100,7 @@ pub(super) async fn handle_socket(
             break;
         }
         let envelope = match update {
+            SyncUpdate::AuthorizationCheck => continue,
             SyncUpdate::Lagged(skipped) => lagged_resync(skipped),
             SyncUpdate::PeriodicResync => sync::device_update("resync_required", json!({})),
             SyncUpdate::Broadcast(envelope) => {

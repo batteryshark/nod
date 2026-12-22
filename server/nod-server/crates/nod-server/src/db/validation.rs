@@ -43,9 +43,6 @@ pub(super) fn validate_request(req: &CreateDecisionRequest) -> Result<(), ApiErr
     }
     validate_notification_text(req.notification.title.as_deref(), "notification title", 200)?;
     validate_notification_text(req.notification.body.as_deref(), "notification body", 500)?;
-    if let Some(callback_url) = req.callback_url.as_deref() {
-        validate_http_url(callback_url, "callback_url")?;
-    }
     // image_url and dedupe_key enter the v1 digest as raw lines, so a control
     // character in either could shift field boundaries. Links are opened by
     // clients and must be http(s) like everything else that leaves the card.
@@ -165,6 +162,7 @@ pub(super) fn implicit_dismiss_option(
     Some(RequestOption {
         id: "dismiss".to_string(),
         label: "Dismiss".to_string(),
+        description: None,
         kind: crate::models::OptionKind::Dismiss,
         style: "default".to_string(),
         requires_text: false,

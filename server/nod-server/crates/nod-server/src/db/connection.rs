@@ -39,17 +39,17 @@ async fn migrate_existing_databases(pool: &SqlitePool) -> anyhow::Result<()> {
     // request snapshots. The random salt is never included in device views.
     for (table, column, definition) in [
         ("requests", "answer_field_json", "TEXT"),
-        ("requests", "risk_advice_json", "TEXT"),
-        ("issuer_tokens", "advisor_signal", "TEXT"),
-        ("issuer_tokens", "advisor_note", "TEXT"),
+        ("requests", "card", "TEXT"),
+        ("request_options", "description", "TEXT"),
         ("push_deliveries", "lease_until", "INTEGER"),
         (
             "push_deliveries",
             "claim_generation",
             "INTEGER NOT NULL DEFAULT 0",
         ),
-        ("requests", "revision", "INTEGER NOT NULL DEFAULT 0"),
         ("users", "deleted_at", "TEXT"),
+        ("issuer_tokens", "channel_id", "TEXT"),
+        ("issuer_tokens", "last_used_at", "TEXT"),
         ("devices", "revoked_at", "TEXT"),
         (
             "devices",
@@ -83,6 +83,52 @@ async fn migrate_existing_databases(pool: &SqlitePool) -> anyhow::Result<()> {
     .execute(pool)
     .await?;
     retire_devices_with_old_signing_keys(pool).await?;
+    bind_single_channel_tokens(pool).await?;
+    let mut connection = pool.acquire().await?;
+    let waiting: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM requests WHERE status = 'pending' AND card IS NULL")
+            .fetch_all(&mut *connection)
+            .await?;
+    for id in waiting {
+        crate::db::requests::write_card(&mut connection, &id).await?;
+    }
+    Ok(())
+}
+
+/// A token that could already send to only one channel becomes that channel's
+/// token. Scopes for channels that no longer exist count for nothing. Any other
+/// token keeps its scopes until the owner picks its channel.
+async fn bind_single_channel_tokens(pool: &SqlitePool) -> anyhow::Result<()> {
+    let channels: Vec<String> = sqlx::query_scalar("SELECT id FROM channels")
+        .fetch_all(pool)
+        .await?;
+    for row in sqlx::query(
+        "SELECT id, scopes_json FROM issuer_tokens WHERE channel_id IS NULL AND revoked_at IS NULL",
+    )
+    .fetch_all(pool)
+    .await?
+    {
+        let scopes: Vec<String> = serde_json::from_str(row.get("scopes_json"))?;
+        let parsed: Option<Vec<(&str, &str)>> = scopes
+            .iter()
+            .map(|scope| scope.strip_prefix("requests:")?.split_once(':'))
+            .collect();
+        let live: Vec<(&str, &str)> = parsed
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, channel)| channels.iter().any(|id| id == channel))
+            .collect();
+        let sends = live
+            .iter()
+            .any(|(operation, _)| matches!(*operation, "write" | "*"));
+        if sends && live.iter().all(|(_, channel)| *channel == live[0].1) {
+            sqlx::query("UPDATE issuer_tokens SET channel_id = ? WHERE id = ?")
+                .bind(live[0].1)
+                .bind(row.get::<String, _>("id"))
+                .execute(pool)
+                .await?;
+        }
+    }
     Ok(())
 }
 
@@ -110,10 +156,6 @@ async fn retire_devices_with_old_signing_keys(pool: &SqlitePool) -> anyhow::Resu
 }
 
 async fn seed_defaults(pool: &SqlitePool) -> anyhow::Result<()> {
-    sqlx::query("INSERT OR IGNORE INTO integration_meta(key,value) VALUES('node_id',?)")
-        .bind(crate::auth::new_id())
-        .execute(pool)
-        .await?;
     sqlx::query(
         "INSERT OR IGNORE INTO channels (id, name, emoji, created_at) VALUES ('default', 'Default', '🔔', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
     )
@@ -212,9 +254,9 @@ mod tests {
                 "",
             )
             .replace("    recipient_salt TEXT NOT NULL DEFAULT '',\n", "")
+            .replace("(id),\n    card TEXT\n", "(id)\n")
+            .replace("    description TEXT,\n", "")
             .replace("    explicit_recipients INTEGER NOT NULL DEFAULT 0,\n", "");
-        let previous_schema =
-            previous_schema.replace("    revision INTEGER NOT NULL DEFAULT 0,\n", "");
         sqlx::raw_sql(&previous_schema).execute(&old).await.unwrap();
         seed_defaults(&old).await.unwrap();
         sqlx::query("INSERT INTO devices(id,user_id,name,platform,token_hash,signing_public_key,last_seen_at,created_at) VALUES('installed','owner','Phone','ios','preserved-token-hash','preserved-public-key','2026-09-01T00:00:00.000Z','2026-09-01T00:00:00.000Z')")
@@ -249,6 +291,12 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(salt.len(), 64);
+        // A card that was waiting can be signed after the upgrade.
+        let card: String = sqlx::query_scalar("SELECT card FROM requests WHERE id='old-request'")
+            .fetch_one(&upgraded)
+            .await
+            .unwrap();
+        assert!(card.contains(r#""title":"Old""#));
         migrate_existing_databases(&upgraded).await.unwrap();
         let retained: String =
             sqlx::query_scalar("SELECT recipient_salt FROM requests WHERE id='old-request'")
@@ -256,16 +304,59 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(retained, salt);
-        let revision: i64 =
-            sqlx::query_scalar("SELECT revision FROM requests WHERE id='old-request'")
-                .fetch_one(&upgraded)
-                .await
-                .unwrap();
-        assert_eq!(revision, 0);
-        let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM lifecycle_events")
-            .fetch_one(&upgraded)
+    }
+
+    #[tokio::test]
+    async fn only_a_token_that_already_sent_to_one_channel_is_bound_to_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = Config::with_admin_token("test-admin");
+        config.data_dir = directory.path().to_path_buf();
+        config.database_url = format!("sqlite://{}", directory.path().join("nod.sqlite").display());
+        let pool = connect(&config).await.unwrap();
+        let cases = [
+            (
+                "one",
+                r#"["requests:write:default","requests:read:default"]"#,
+                true,
+            ),
+            ("star", r#"["requests:*:default"]"#, true),
+            ("any", r#"["requests:write","requests:read"]"#, false),
+            ("reader", r#"["requests:read:default"]"#, false),
+            // Folded into "default" when its own channel was deleted.
+            (
+                "folded",
+                r#"["requests:write:gone","requests:read:gone","requests:write:default"]"#,
+                true,
+            ),
+            (
+                "both",
+                r#"["requests:write:default","requests:write:other"]"#,
+                false,
+            ),
+            (
+                "mixed",
+                r#"["requests:write:default","requests:read:other"]"#,
+                false,
+            ),
+            ("gone", r#"["requests:write:deleted-channel"]"#, false),
+        ];
+        sqlx::query("INSERT INTO channels(id,name,created_at) VALUES('other','Other','2026-01-01T00:00:00.000Z')")
+            .execute(&pool)
             .await
             .unwrap();
-        assert_eq!(events, 0);
+        for (id, scopes, _) in cases {
+            sqlx::query("INSERT INTO issuer_tokens(id,name,token_hash,scopes_json,created_at) VALUES(?,?,?,?,'2026-01-01T00:00:00.000Z')")
+                .bind(id).bind(id).bind(id).bind(scopes).execute(&pool).await.unwrap();
+        }
+        migrate_existing_databases(&pool).await.unwrap();
+        for (id, _, bound) in cases {
+            let channel: Option<String> =
+                sqlx::query_scalar("SELECT channel_id FROM issuer_tokens WHERE id = ?")
+                    .bind(id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(channel.is_some(), bound, "{id}");
+        }
     }
 }

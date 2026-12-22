@@ -36,13 +36,6 @@ pub async fn cancel_request(
     }
 
     let request = get_request_on(&mut transaction, request_id).await?;
-    crate::db::lifecycle::append_lifecycle_on(
-        &mut transaction,
-        &request,
-        "nod.request.cancelled",
-        None,
-    )
-    .await?;
     transaction.commit().await?;
     Ok(request)
 }
@@ -61,13 +54,6 @@ pub async fn expire_due_requests(pool: &SqlitePool) -> Result<Vec<DecisionReques
     let mut expired = Vec::new();
     for id in ids {
         let request = get_request_on(&mut transaction, &id).await?;
-        crate::db::lifecycle::append_lifecycle_on(
-            &mut transaction,
-            &request,
-            "nod.request.expired",
-            None,
-        )
-        .await?;
         expired.push(request);
     }
     transaction.commit().await?;

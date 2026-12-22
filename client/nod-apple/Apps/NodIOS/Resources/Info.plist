@@ -38,6 +38,10 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Nod uses the camera to scan the code that pairs this device.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Nod asks for Face ID before it approves something.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Nod connects to your private notification server on your local network or private tunnel.</string>
 	<key>UIApplicationSceneManifest</key>

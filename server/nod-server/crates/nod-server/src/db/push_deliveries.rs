@@ -1,4 +1,3 @@
-use serde::Serialize;
 use sqlx::{Row, SqlitePool};
 
 use crate::error::ApiError;
@@ -12,18 +11,10 @@ pub(crate) struct PushJob {
 }
 
 pub(crate) const MAX_ATTEMPTS: i64 = 3;
+/// Why a phone with no push token got no alert. The admin page matches on it.
+pub(crate) const NOT_REGISTERED: &str = "not signed up for alerts";
 // A task is cancelled after 60s, including preparation, sends and backoff.
 pub(crate) const LEASE_SECONDS: i64 = 90;
-
-#[derive(Serialize)]
-pub(crate) struct PushDelivery {
-    request_id: String,
-    device_id: String,
-    status: String,
-    attempts: i64,
-    updated_at: String,
-    error: Option<String>,
-}
 
 pub(crate) async fn recover_pushes(pool: &SqlitePool) -> Result<(), ApiError> {
     // An interrupted send may have reached Apple. Reusing apns-collapse-id
@@ -100,22 +91,4 @@ pub(crate) async fn clear_invalid_push_token(
         .execute(pool)
         .await?;
     Ok(result.rows_affected() == 1)
-}
-
-pub(crate) async fn recent_push_deliveries(
-    pool: &SqlitePool,
-) -> Result<Vec<PushDelivery>, ApiError> {
-    let rows = sqlx::query("SELECT request_id,device_id,status,attempts,updated_at,error FROM push_deliveries ORDER BY updated_at DESC LIMIT 100")
-        .fetch_all(pool).await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| PushDelivery {
-            request_id: row.get("request_id"),
-            device_id: row.get("device_id"),
-            status: row.get("status"),
-            attempts: row.get("attempts"),
-            updated_at: row.get("updated_at"),
-            error: row.get("error"),
-        })
-        .collect())
 }

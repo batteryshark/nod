@@ -17,8 +17,9 @@ them, on 8444. Everything else inbound is dropped by nftables. There is no conso
 | `nod-vm.conf.example` | every value specific to your setup: names, tailnet addresses, the admin user |
 | `build.sh` | makes `out/pve-nod.sh`, the one file you run on the Proxmox host |
 | `pve-nod.sh.in` | creates the VM from the Debian 13 cloud image with a cloud-init seed |
-| `provision.sh`, `ports.sh` | run inside the VM at first boot: packages, sshd, Tailscale, Caddy, cloudflared, firewall |
+| `provision.sh`, `caddy.sh`, `ports.sh` | run inside the VM at first boot: packages, sshd, Tailscale, Caddy, cloudflared, firewall |
 | `nodctl` | runs Nod on the VM: import, rehearsal/live mode, channels, issuers, devices, tunnel, allow-list |
+| `build-upgrade.sh`, `upgrade` | packs a new `nod-server`; checks, installs or undoes it on the VM |
 | `nod-export.sh` | copies a running Nod container (binary, data, secrets, settings) to stdout for `nodctl import` |
 
 Needs: a Proxmox host on your tailnet with `genisoimage`, HTTPS certificates enabled in the tailnet, and a Tailscale
@@ -58,9 +59,32 @@ From the admin machine, with `nod-export.sh` beside you. The export streams secr
 
 To go back: `sudo nodctl off` on the VM, then start the old container again.
 
-The import keeps the old container's exact `nod-server`, so it must run on Debian 13. To change it later, stop Nod,
-keep a copy of `/usr/local/bin/nod-server` and of `/var/lib/nod/nod.sqlite`, install the new binary and start Nod.
-Newer versions add tables and columns on start, so going back needs both copies.
+The import keeps the old container's exact `nod-server`, so it must run on Debian 13.
+
+## Upgrade
+
+Pack a `nod-server` built for Debian 13 (glibc 2.41 or older) with the scripts, then try it on a copy of the data:
+
+```sh
+./build-upgrade.sh path/to/nod-server
+ssh nod-admin@nod 'tar xz && sudo nod-upgrade/upgrade check' < out/nod-upgrade.tgz
+```
+
+`check` changes nothing. It lists each device and sender, and puts in capitals what needs you first. Then:
+
+```sh
+ssh nod-admin@nod sudo nod-upgrade/upgrade go      # Nod is away for a few seconds
+ssh nod-admin@nod sudo nod-upgrade/upgrade undo    # the old version and its data
+```
+
+`go` keeps a full copy in `/var/backups/nod`, secrets included, and goes back by itself if Nod doesn't answer.
+
+On a VM built before v2.0.0, also update Caddy once, so the connections to Nod get post-quantum key exchange:
+
+```sh
+ssh nod-admin@nod sudo sh -s < caddy.sh
+openssl s_client -connect NOD_NAME:443 -groups X25519MLKEM768 </dev/null | grep group    # OpenSSL 3.5 or later
+```
 
 ## Issuers and channels
 

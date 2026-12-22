@@ -1,29 +1,23 @@
 use std::{fmt, path::PathBuf};
 
-use anyhow::bail;
+use anyhow::{bail, Context};
 
-mod advisor_note;
 mod environment;
 mod file;
-mod integrations;
-pub(crate) use advisor_note::{valid_note_text, AdvisorNote, IssuerNote, Signal};
-pub use integrations::{IntegrationsConfig, NatsConfig};
 
 /// Shorter admin tokens are accepted but warned about at startup.
 pub const MIN_RECOMMENDED_ADMIN_TOKEN_LEN: usize = 24;
 
 #[derive(Debug, Clone)]
 pub struct Config {
-    pub(crate) advisor_notes: Vec<AdvisorNote>,
-    pub integrations: IntegrationsConfig,
     pub bind: String,
     pub database_url: String,
     pub data_dir: PathBuf,
     pub retention_days: i64,
-    /// None preserves trusted-issuer callbacks; Some([]) disables them.
-    pub callback_allowed_origins: Option<Vec<String>>,
+    /// Where phones and senders reach Nod, when that is not the address the
+    /// admin page is on. Pairing links use it.
+    pub public_url: Option<String>,
     pub notifications: NotificationsConfig,
-    pub device_attestation: DeviceAttestationConfig,
     secrets: ServerSecrets,
 }
 
@@ -35,7 +29,6 @@ impl Config {
         };
         environment::apply_server_env(&mut config)?;
         config.validate()?;
-        config.advisor_notes = AdvisorNote::load(&config.data_dir)?;
         Ok(config)
     }
 
@@ -51,15 +44,12 @@ impl Config {
 
     fn without_secrets() -> Self {
         Self {
-            advisor_notes: Vec::new(),
-            integrations: IntegrationsConfig::default(),
             bind: default_bind(),
             database_url: default_database_url(),
             data_dir: default_data_dir(),
             retention_days: default_retention_days(),
-            callback_allowed_origins: None,
+            public_url: None,
             notifications: NotificationsConfig::default(),
-            device_attestation: DeviceAttestationConfig::default(),
             secrets: ServerSecrets::empty(),
         }
     }
@@ -79,142 +69,23 @@ impl Config {
         if self.retention_days < 1 {
             bail!("retention_days must be at least 1");
         }
-        if let Some(origins) = &self.callback_allowed_origins {
-            for origin in origins {
-                let url = url::Url::parse(origin)?;
-                if !matches!(url.scheme(), "http" | "https")
-                    || url.host_str().is_none()
-                    || !url.username().is_empty()
-                    || url.password().is_some()
-                    || url.query().is_some()
-                    || url.fragment().is_some()
-                    || url.path() != "/"
-                {
-                    bail!("callback_allowed_origins must contain only HTTP(S) origins");
-                }
+        if let Some(public_url) = &self.public_url {
+            let url = url::Url::parse(public_url).context("public_url must be a URL")?;
+            if !matches!(url.scheme(), "http" | "https") {
+                bail!("public_url must start with http:// or https://");
             }
         }
         self.notifications.apns_direct.validate()?;
-        self.notifications.apns_relay.validate()?;
-        self.device_attestation.apple_app_attest.validate()?;
         Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct DeviceAttestationConfig {
-    pub apple_app_attest: AppleAppAttestConfig,
-}
-
-#[derive(Debug, Clone)]
-pub struct AppleAppAttestConfig {
-    pub mode: DeviceAttestationMode,
-    pub team_id: Option<String>,
-    pub bundle_ids: Vec<String>,
-    pub environment: AppAttestEnvironment,
-}
-
-impl AppleAppAttestConfig {
-    pub fn configured(&self) -> bool {
-        has_text(self.team_id.as_deref()) && !self.normalized_bundle_ids().is_empty()
-    }
-
-    pub fn normalized_bundle_ids(&self) -> Vec<String> {
-        self.bundle_ids
-            .iter()
-            .map(|bundle_id| bundle_id.trim())
-            .filter(|bundle_id| !bundle_id.is_empty())
-            .map(ToOwned::to_owned)
-            .collect()
-    }
-
-    pub fn team_id_configured(&self) -> bool {
-        has_text(self.team_id.as_deref())
-    }
-
-    fn validate(&self) -> anyhow::Result<()> {
-        if self
-            .team_id
-            .as_deref()
-            .is_some_and(|value| value.trim().is_empty())
-        {
-            bail!("device_attestation.apple_app_attest.team_id must not be empty");
-        }
-        if self
-            .bundle_ids
-            .iter()
-            .any(|bundle_id| bundle_id.trim().is_empty())
-        {
-            bail!("device_attestation.apple_app_attest.bundle_ids must not contain empty values");
-        }
-        Ok(())
-    }
-}
-
-impl Default for AppleAppAttestConfig {
-    fn default() -> Self {
-        Self {
-            mode: DeviceAttestationMode::ReportOnly,
-            team_id: None,
-            bundle_ids: Vec::new(),
-            environment: AppAttestEnvironment::Production,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeviceAttestationMode {
-    ReportOnly,
-}
-
-impl DeviceAttestationMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::ReportOnly => "report_only",
-        }
-    }
-
-    pub fn parse(value: &str) -> anyhow::Result<Self> {
-        match value.trim() {
-            "report_only" => Ok(Self::ReportOnly),
-            other => bail!("unsupported device attestation mode {other:?}"),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AppAttestEnvironment {
-    Development,
-    Production,
-}
-
-impl AppAttestEnvironment {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Development => "development",
-            Self::Production => "production",
-        }
-    }
-
-    pub fn parse(value: &str) -> anyhow::Result<Self> {
-        match value.trim() {
-            "development" | "sandbox" => Ok(Self::Development),
-            "production" => Ok(Self::Production),
-            other => bail!("unsupported App Attest environment {other:?}"),
-        }
     }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct NotificationsConfig {
     pub apns_direct: ApnsDirectConfig,
-    pub apns_relay: ApnsRelayConfig,
 }
 
-/// In-process APNs credentials. When these are set, the server delivers pushes
-/// to Apple directly (embedding `nod-apns-relay`) with no HTTP hop or mTLS —
-/// the co-located deployment. Mutually exclusive with [`ApnsRelayConfig`]; the
-/// active route is decided in `push::configured_push_route`.
+/// The Apple key the server signs its own pushes with.
 #[derive(Clone, Default)]
 pub struct ApnsDirectConfig {
     pub bundle_id: Option<String>,
@@ -276,106 +147,6 @@ impl fmt::Debug for ApnsDirectConfig {
 }
 
 #[derive(Clone, Default)]
-pub struct ApnsRelayConfig {
-    pub url: Option<String>,
-    pub native_app_id: Option<String>,
-    pub tls: ApnsRelayTlsConfig,
-}
-
-impl ApnsRelayConfig {
-    pub fn client_enabled(&self) -> bool {
-        has_text(self.url.as_deref())
-            && has_text(self.native_app_id.as_deref())
-            && self.tls.client_cert_configured()
-            && self.tls.client_key_configured()
-            && self.tls.ca_cert_configured()
-    }
-
-    pub fn validate(&self) -> anyhow::Result<()> {
-        if !self.is_configured() {
-            return Ok(());
-        }
-        if !has_text(self.url.as_deref()) {
-            bail!("notifications.apns_relay.url or NOD_APNS_RELAY_URL is required");
-        }
-        if !has_text(self.native_app_id.as_deref()) {
-            bail!("notifications.apns_relay.native_app_id or NOD_APNS_RELAY_NATIVE_APP_ID is required");
-        }
-        let url = url::Url::parse(self.url.as_deref().unwrap_or_default())?;
-        if url.scheme() != "https" {
-            bail!("notifications.apns_relay.url must use https for mTLS");
-        }
-        self.tls.validate()
-    }
-
-    fn is_configured(&self) -> bool {
-        has_text(self.url.as_deref())
-            || has_text(self.native_app_id.as_deref())
-            || self.tls.any_configured()
-    }
-}
-
-impl fmt::Debug for ApnsRelayConfig {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ApnsRelayConfig")
-            .field("url", &self.url)
-            .field("native_app_id", &self.native_app_id)
-            .field("tls", &self.tls)
-            .finish()
-    }
-}
-
-#[derive(Clone, Default)]
-pub struct ApnsRelayTlsConfig {
-    pub client_cert_path: Option<PathBuf>,
-    pub client_key_path: Option<PathBuf>,
-    pub ca_cert_path: Option<PathBuf>,
-}
-
-impl ApnsRelayTlsConfig {
-    pub fn client_cert_configured(&self) -> bool {
-        path_configured(&self.client_cert_path)
-    }
-
-    pub fn client_key_configured(&self) -> bool {
-        path_configured(&self.client_key_path)
-    }
-
-    pub fn ca_cert_configured(&self) -> bool {
-        path_configured(&self.ca_cert_path)
-    }
-
-    fn validate(&self) -> anyhow::Result<()> {
-        if !self.client_cert_configured() {
-            bail!("NOD_APNS_RELAY_CLIENT_CERT_PATH is required");
-        }
-        if !self.client_key_configured() {
-            bail!("NOD_APNS_RELAY_CLIENT_KEY_PATH is required");
-        }
-        if !self.ca_cert_configured() {
-            bail!("NOD_APNS_RELAY_CA_CERT_PATH is required");
-        }
-        Ok(())
-    }
-
-    fn any_configured(&self) -> bool {
-        self.client_cert_configured() || self.client_key_configured() || self.ca_cert_configured()
-    }
-}
-
-impl fmt::Debug for ApnsRelayTlsConfig {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ApnsRelayTlsConfig")
-            .field("client_cert_configured", &self.client_cert_configured())
-            .field("client_key_configured", &self.client_key_configured())
-            .field("ca_cert_configured", &self.ca_cert_configured())
-            .finish()
-    }
-}
-
-#[derive(Clone, Default)]
 struct ServerSecrets {
     admin_token: String,
 }
@@ -426,34 +197,4 @@ fn default_data_dir() -> PathBuf {
 
 fn default_retention_days() -> i64 {
     90
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn apns_relay_url_requires_mtls_paths() {
-        let mut config = Config::with_admin_token("admin-token");
-        config.notifications.apns_relay.url = Some("https://relay.example.com".to_string());
-        config.notifications.apns_relay.native_app_id = Some("com.example.NodTests".to_string());
-
-        let err = config.validate().unwrap_err().to_string();
-
-        assert!(err.contains("NOD_APNS_RELAY_CLIENT_CERT_PATH"));
-    }
-
-    #[test]
-    fn apns_relay_url_must_use_https() {
-        let mut config = Config::with_admin_token("admin-token");
-        config.notifications.apns_relay.url = Some("http://relay.example.com".to_string());
-        config.notifications.apns_relay.native_app_id = Some("com.example.NodTests".to_string());
-        config.notifications.apns_relay.tls.client_cert_path = Some("client.crt".into());
-        config.notifications.apns_relay.tls.client_key_path = Some("client.key".into());
-        config.notifications.apns_relay.tls.ca_cert_path = Some("ca.crt".into());
-
-        let err = config.validate().unwrap_err().to_string();
-
-        assert!(err.contains("must use https"));
-    }
 }

@@ -11,6 +11,8 @@ pub enum ApiError {
     Unauthorized,
     #[error("forbidden")]
     Forbidden,
+    #[error("confirm with Touch ID or the admin token")]
+    ConfirmationRequired,
     #[error("not found")]
     NotFound,
     #[error("conflict: {0}")]
@@ -30,7 +32,7 @@ impl ApiError {
         match self {
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
-            Self::Forbidden => StatusCode::FORBIDDEN,
+            Self::Forbidden | Self::ConfirmationRequired => StatusCode::FORBIDDEN,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::ClientUpdateRequired => StatusCode::CONFLICT,
@@ -46,6 +48,7 @@ impl IntoResponse for ApiError {
             Self::BadRequest(_) => "bad_request",
             Self::Unauthorized => "unauthorized",
             Self::Forbidden => "forbidden",
+            Self::ConfirmationRequired => "confirmation_required",
             Self::NotFound => "not_found",
             Self::Conflict(_) => "conflict",
             Self::ClientUpdateRequired => "client_update_required",

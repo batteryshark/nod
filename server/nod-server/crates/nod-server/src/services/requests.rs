@@ -21,16 +21,9 @@ pub(crate) async fn create(
     request: CreateDecisionRequest,
     metadata: db::CreateRequestMetadata<'_>,
 ) -> Result<CreatedDecisionRequest, ApiError> {
-    super::callback_delivery::validate_destination(
-        state.config.callback_allowed_origins.as_deref(),
-        request.callback_url.as_deref(),
-    )?;
-    let response = state
-        .request_writer
-        .run(&state.pool, async move |tx| {
-            db::create_request(tx, request, metadata).await
-        })
-        .await?;
+    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let response = db::create_request(&mut tx, request, metadata).await?;
+    tx.commit().await?;
     if response.deduped {
         state
             .audit
@@ -65,23 +58,19 @@ pub(crate) async fn record_decision(
 ) -> Result<DecisionRequest, ApiError> {
     // The canonical request drives audit and fanout: a shared resolution must
     // reach every recipient, so nothing here may see a per-user projection.
-    // Callback obligations are frozen and queued in this DB transaction, not spawned here.
-    let request = state
-        .request_writer
-        .run(&state.pool, async move |tx| {
-            db::record_decision(
-                tx,
-                db::DecisionSubmission {
-                    request_id,
-                    option_id,
-                    actor_device: Some(device),
-                    actor_user_id: Some(&device.user_id),
-                    decision,
-                },
-            )
-            .await
-        })
-        .await?;
+    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let request = db::record_decision(
+        &mut tx,
+        db::DecisionSubmission {
+            request_id,
+            option_id,
+            actor_device: Some(device),
+            actor_user_id: Some(&device.user_id),
+            decision,
+        },
+    )
+    .await?;
+    tx.commit().await?;
     state.audit.record("decision.recorded", &request).await;
     let envelope = if request.decision_resolution == crate::models::DecisionResolution::PerUser {
         sync::request_for_users("resolved", &request, vec![device.user_id.clone()])
@@ -107,10 +96,26 @@ pub(crate) async fn request_for_principal(
         }
         _ => {
             let request = db::get_request(&state.pool, request_id).await?;
-            auth::require_request_read(principal, &request.channel_id)?;
+            require_read(state, principal, &request).await?;
             Ok(request)
         }
     }
+}
+
+/// A sender reads its channel, and its own cards wherever they are: it may have
+/// been moved while a card was waiting.
+pub(crate) async fn require_read(
+    state: &AppState,
+    principal: &auth::Principal,
+    request: &DecisionRequest,
+) -> Result<(), ApiError> {
+    if let auth::Principal::Issuer(token) = principal {
+        let creator = db::request_created_by_issuer_token_id(&state.pool, &request.id).await?;
+        if token.channel_id.is_some() && creator.as_deref() == Some(token.id.as_str()) {
+            return Ok(());
+        }
+    }
+    auth::require_request_read(principal, &request.channel_id)
 }
 
 pub(crate) async fn wait_for_decision(

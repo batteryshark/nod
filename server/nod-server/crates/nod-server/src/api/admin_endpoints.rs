@@ -1,9 +1,9 @@
 use axum::{
-    extract::{Path, Request, State},
-    http::{header, HeaderMap, StatusCode},
-    response::IntoResponse,
-    Json, RequestExt,
+    extract::{Path, Query, State},
+    http::HeaderMap,
+    Json,
 };
+use serde::Deserialize;
 use serde_json::json;
 
 use super::requests::CreateRequestRequest;
@@ -13,75 +13,18 @@ use super::responses::{
     UserResponse,
 };
 use crate::{
-    auth,
-    config::{valid_note_text, IssuerNote},
-    db,
+    auth, db,
     error::ApiError,
     models::{
-        AdminApnsRelaySettings, AdminAppleAppAttestSettings, AdminDeviceAttestationSettings,
-        AdminSettings, AdminSummary, CreateChannelRequest, CreateEnrollmentCodeRequest,
-        CreateIssuerTokenRequest, CreateUserRequest, UpdateSubscriptionRequest, UpdateUserRequest,
+        CreateChannelRequest, CreateEnrollmentCodeRequest, CreateIssuerTokenRequest,
+        CreateUserRequest, MoveIssuerTokenRequest, UpdateSubscriptionRequest, UpdateUserRequest,
         UpdateUserSubscriptionsRequest,
     },
+    passkey::{self, Proof, Purpose, Registration},
     services,
     state::AppState,
     sync,
 };
-
-pub(super) async fn admin_summary(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<Json<AdminSummary>, ApiError> {
-    auth::require_admin(&headers, state.config.admin_token()).await?;
-    let counts = db::admin_counts(&state.pool).await?;
-    Ok(Json(AdminSummary {
-        users: counts.users,
-        channels: counts.channels,
-        devices: counts.devices,
-        active_issuer_tokens: counts.active_issuer_tokens,
-        pending_requests: counts.pending_requests,
-        notification_delivery_mode: state.notification_delivery.mode.as_str().to_string(),
-        push_route: state.push_route.map(|route| route.as_str().to_string()),
-        retention_days: state.config.retention_days,
-    }))
-}
-
-pub(super) async fn admin_settings(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<Json<AdminSettings>, ApiError> {
-    auth::require_admin(&headers, state.config.admin_token()).await?;
-    let config = &state.config;
-    let apns_relay = &config.notifications.apns_relay;
-    let app_attest = &config.device_attestation.apple_app_attest;
-    let apns_relay_url = apns_relay
-        .url
-        .as_ref()
-        .map(|url| url.trim())
-        .filter(|url| !url.is_empty())
-        .map(ToOwned::to_owned);
-    Ok(Json(AdminSettings {
-        notification_delivery_mode: state.notification_delivery.mode.as_str().to_string(),
-        push_route: state.push_route.map(|route| route.as_str().to_string()),
-        retention_days: config.retention_days,
-        apns_relay: AdminApnsRelaySettings {
-            client_enabled: apns_relay.client_enabled(),
-            url: apns_relay_url,
-            native_app_id: apns_relay.native_app_id.clone(),
-            client_cert_configured: apns_relay.tls.client_cert_configured(),
-            client_key_configured: apns_relay.tls.client_key_configured(),
-            ca_cert_configured: apns_relay.tls.ca_cert_configured(),
-        },
-        device_attestation: AdminDeviceAttestationSettings {
-            apple_app_attest: AdminAppleAppAttestSettings {
-                mode: app_attest.mode.as_str().to_string(),
-                team_id_configured: app_attest.team_id_configured(),
-                bundle_ids: app_attest.normalized_bundle_ids(),
-                environment: app_attest.environment.as_str().to_string(),
-            },
-        },
-    }))
-}
 
 pub(super) async fn list_admin_channels(
     State(state): State<AppState>,
@@ -156,8 +99,14 @@ pub(super) async fn create_enrollment_code(
     Path(user_id): Path<String>,
     Json(req): Json<CreateEnrollmentCodeRequest>,
 ) -> Result<Json<EnrollmentResponse>, ApiError> {
-    auth::require_admin(&headers, state.config.admin_token()).await?;
-    let enrollment = db::create_enrollment_code(&state.pool, &user_id, req).await?;
+    passkey::require_presence(&state, &headers, &req.confirm, Purpose::AddDevice).await?;
+    let enrollment = db::create_enrollment_code(
+        &state.pool,
+        &user_id,
+        &req,
+        state.config.public_url.as_deref(),
+    )
+    .await?;
     state
         .audit
         .record(
@@ -218,16 +167,25 @@ pub(super) async fn create_channel(
     Ok(Json(ChannelResponse { channel }))
 }
 
+#[derive(Deserialize)]
+pub(super) struct DeleteChannelQuery {
+    move_senders_to: Option<String>,
+}
+
 pub(super) async fn delete_admin_channel(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(channel_id): Path<String>,
+    Query(query): Query<DeleteChannelQuery>,
 ) -> Result<Json<OkResponse>, ApiError> {
     auth::require_admin(&headers, state.config.admin_token()).await?;
-    db::delete_channel(&state.pool, &channel_id).await?;
+    db::delete_channel(&state.pool, &channel_id, query.move_senders_to.as_deref()).await?;
     state
         .audit
-        .record("channel.deleted", &json!({ "channel_id": &channel_id }))
+        .record(
+            "channel.deleted",
+            &json!({ "channel_id": &channel_id, "senders_moved_to": &query.move_senders_to }),
+        )
         .await;
     let _ = state.sync.send(sync::device_update(
         "channel_deleted",
@@ -299,58 +257,6 @@ pub(super) async fn list_admin_issuer_tokens(
     Ok(Json(AdminIssuerTokensResponse { tokens }))
 }
 
-pub(super) async fn get_issuer_note(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(token_id): Path<String>,
-) -> Result<impl IntoResponse, ApiError> {
-    auth::require_admin(&headers, state.config.admin_token()).await?;
-    let note = db::issuer_note(&state.pool, &token_id).await?;
-    Ok((
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(json!({ "note": note })),
-    ))
-}
-
-pub(super) async fn put_issuer_note(
-    State(state): State<AppState>,
-    Path(token_id): Path<String>,
-    request: Request,
-) -> Result<StatusCode, ApiError> {
-    auth::require_admin(request.headers(), state.config.admin_token()).await?;
-    let Json(note) = request
-        .extract::<Json<IssuerNote>, _>()
-        .await
-        .map_err(|_| {
-            ApiError::BadRequest("expected a routine or caution signal and a private note".into())
-        })?;
-    if !valid_note_text(&note.note) {
-        return Err(ApiError::BadRequest(
-            "note must be nonblank and at most 160 characters".into(),
-        ));
-    }
-    db::set_issuer_note(&state.pool, &token_id, Some(&note)).await?;
-    state
-        .audit
-        .record("issuer_note.updated", &json!({ "id": token_id }))
-        .await;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-pub(super) async fn delete_issuer_note(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(token_id): Path<String>,
-) -> Result<StatusCode, ApiError> {
-    auth::require_admin(&headers, state.config.admin_token()).await?;
-    db::set_issuer_note(&state.pool, &token_id, None).await?;
-    state
-        .audit
-        .record("issuer_note.removed", &json!({ "id": token_id }))
-        .await;
-    Ok(StatusCode::NO_CONTENT)
-}
-
 pub(super) async fn create_issuer_token(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -362,7 +268,7 @@ pub(super) async fn create_issuer_token(
         .audit
         .record(
             "issuer_token.created",
-            &json!({ "id": response.id, "scopes": response.scopes }),
+            &json!({ "id": response.id, "name": response.name, "channel_id": response.channel_id }),
         )
         .await;
     Ok(Json(response))
@@ -393,12 +299,78 @@ pub(super) async fn create_admin_test_request(
         &state,
         req.into(),
         db::CreateRequestMetadata {
-            advisor_notes: &[],
-            origin: None,
             created_by_issuer_token_id: None,
             idempotency_key: idempotency_key.as_deref(),
         },
     )
     .await?;
     Ok(Json(CreateRequestResponse::from_created_request(&response)))
+}
+
+pub(super) async fn move_admin_issuer_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(token_id): Path<String>,
+    Json(req): Json<MoveIssuerTokenRequest>,
+) -> Result<Json<OkResponse>, ApiError> {
+    auth::require_admin(&headers, state.config.admin_token()).await?;
+    db::move_issuer_token(&state.pool, &token_id, &req.channel_id).await?;
+    let entry = json!({ "id": &token_id, "channel_id": &req.channel_id });
+    state.audit.record("issuer_token.moved", &entry).await;
+    Ok(Json(OkResponse::ok()))
+}
+
+pub(super) async fn replace_admin_issuer_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(token_id): Path<String>,
+) -> Result<Json<IssuerTokenResponse>, ApiError> {
+    auth::require_admin(&headers, state.config.admin_token()).await?;
+    let response = db::replace_issuer_token(&state.pool, &token_id).await?;
+    let entry = json!({ "id": &token_id });
+    state.audit.record("issuer_token.replaced", &entry).await;
+    Ok(Json(response))
+}
+
+pub(super) async fn restore_admin_issuer_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(token_id): Path<String>,
+) -> Result<Json<OkResponse>, ApiError> {
+    auth::require_admin(&headers, state.config.admin_token()).await?;
+    db::restore_issuer_token(&state.pool, &token_id).await?;
+    let entry = json!({ "id": &token_id });
+    state.audit.record("issuer_token.restored", &entry).await;
+    Ok(Json(OkResponse::ok()))
+}
+
+#[derive(Deserialize)]
+pub(super) struct CreatePasskeyRequest {
+    #[serde(default)]
+    confirm: Proof,
+    passkey: Registration,
+}
+
+pub(super) async fn create_passkey(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CreatePasskeyRequest>,
+) -> Result<Json<OkResponse>, ApiError> {
+    passkey::require_presence(&state, &headers, &req.confirm, Purpose::ChangePasskeys).await?;
+    passkey::register(&state, &req.passkey).await?;
+    state.audit.record("passkey.added", &json!({})).await;
+    Ok(Json(OkResponse::ok()))
+}
+
+pub(super) async fn delete_passkey(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(passkey_id): Path<String>,
+    Json(confirm): Json<Proof>,
+) -> Result<Json<OkResponse>, ApiError> {
+    passkey::require_presence(&state, &headers, &confirm, Purpose::ChangePasskeys).await?;
+    passkey::remove(&state.pool, &passkey_id).await?;
+    let entry = json!({ "id": &passkey_id });
+    state.audit.record("passkey.removed", &entry).await;
+    Ok(Json(OkResponse::ok()))
 }

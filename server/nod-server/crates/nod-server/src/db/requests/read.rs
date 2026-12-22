@@ -117,7 +117,7 @@ pub(super) async fn get_request_on(
         r#"
         SELECT id, channel_id, title, summary, body_markdown, fields_json, links_json,
             image_url, notification_json, dedupe_key, expires_at, status, created_at,
-            updated_at, resolved_at, decision_json, callback_url, decision_resolution, recipient_salt, answer_field_json, risk_advice_json
+            updated_at, resolved_at, decision_json, callback_url, decision_resolution, recipient_salt, answer_field_json, card
         FROM requests
         WHERE id = ?
         "#,
@@ -200,16 +200,6 @@ pub async fn request_delivery_eligible(
 ) -> Result<bool, ApiError> {
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM requests e JOIN request_recipients r ON r.request_id=e.id AND r.user_id=? LEFT JOIN user_channel_subscriptions s ON s.channel_id=e.channel_id AND s.user_id=r.user_id WHERE e.id=? AND (e.explicit_recipients=1 OR s.subscribed=1))")
         .bind(user_id).bind(request_id).fetch_one(pool).await?)
-}
-
-pub async fn recent_requests(pool: &SqlitePool) -> Result<Vec<DecisionRequest>, ApiError> {
-    let mut transaction = pool.begin().await?;
-    let rows = sqlx::query("SELECT * FROM requests ORDER BY created_at DESC,id DESC LIMIT 50")
-        .fetch_all(&mut *transaction)
-        .await?;
-    let requests = super::rows::rows_to_requests(&mut transaction, rows).await?;
-    transaction.commit().await?;
-    Ok(requests)
 }
 
 #[cfg(test)]

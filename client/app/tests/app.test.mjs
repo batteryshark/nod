@@ -1,0 +1,227 @@
+/* The app's interface against a real server, through dev/shell.mjs.
+     node --test    after cargo build -p nod-server -p nod-verify, with Node 24.8 or later. SHOTS=dir keeps screenshots. */
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { chromium } from "playwright";
+
+const target = new URL("../../../target/debug/", import.meta.url).pathname, SERVER = process.env.NOD_SERVER || target + "nod-server", VERIFY = process.env.NOD_VERIFY || target + "nod-verify";
+const ADMIN = "app-test-admin-token-long-enough", API = "http://127.0.0.1:18931", dir = mkdtempSync(join(tmpdir(), "nod-app-"));
+const PICTURE = "data:image/svg+xml;base64," + Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="640" height="260"><rect width="640" height="260" fill="#dfe9ef"/><g fill="#155e86"><rect x="60" y="150" width="70" height="70"/><rect x="170" y="110" width="70" height="110"/><rect x="280" y="80" width="70" height="140"/><rect x="390" y="120" width="70" height="100"/><rect x="500" y="50" width="70" height="170"/></g></svg>`).toString("base64");
+const kids = [];
+let browser, issuer, backups, games;
+const run = (args, env = {}) => { const kid = spawn(args[0], args.slice(1), { env: { ...process.env, ...env }, stdio: ["ignore", "ignore", "inherit"] }); kids.push(kid); return kid; };
+const api = async (method, path, body, token = ADMIN) => { const r = await fetch(API + path, { method, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: body && JSON.stringify(body) }); const j = await r.json(); assert.equal(r.status, 200, JSON.stringify(j)); return j; };
+const up = async (url) => { for (let i = 0; i < 100; i++) { try { await fetch(url); return; } catch { await new Promise((r) => setTimeout(r, 100)); } } throw new Error(url + " never came up"); };
+const card = (body, from = issuer) => api("POST", "/api/v1/requests", body, from);
+const decision = (id) => api("GET", `/api/v1/requests/${id}/decision`);
+const yesNo = [{ id: "approve", label: "Approve", kind: "approve" }, { id: "reject", label: "Reject", kind: "reject" }];
+
+const GRANT = {
+  title: "Give the build agent a shell on studio-mac",
+  body_markdown: `It needs to **rebuild the game** from the source on your Mac. The last build failed on a missing header, see [the log](https://example.com/log).
+
+![Free space per disk](https://nod.example.ts.net/disk.png)
+
+### What it will run
+1. Fetch the source
+2. Build it with this command:
+
+\`\`\`
+cmake --build build --target game -j 8
+\`\`\`
+
+### What changes
+| Folder | Now | After |
+| --- | --- | --- |
+| \`build/\` | 2.1 GB | about 6 GB |
+| \`source/\` | read only | read only |
+
+- [x] The source is backed up
+- [ ] The old build is kept
+
+> Nothing outside the project folder is touched.`,
+  fields: [{ label: "Machine", value: "studio-mac" }, { label: "Access", value: "Run commands as robin" }, { label: "For", value: "2 hours" }],
+  links: [{ label: "See the full script", url: "https://example.com/script" }],
+  options: [...yesNo, { id: "short", label: "Approve for 15 minutes", kind: "approve", description: "Enough to fetch and check, not to build." }, { id: "note", label: "Approve with a condition", kind: "approve_with_text", text_placeholder: "Only if…" }, { id: "later", label: "Ask me tonight", kind: "custom" }],
+  expires_at: new Date(Date.now() + 58 * 6e4).toISOString(),
+};
+const QUESTION = {
+  title: "Which export should we keep?", body_markdown: "Both finished. Keeping one frees 18 GB.",
+  options: [{ id: "new", label: "Tonight's export", kind: "custom", style: "recommended", description: "Newest. All 42 files checked." }, { id: "old", label: "Last week's export", kind: "custom", description: "Older, but you already tested it." }, { id: "both", label: "Keep both", kind: "custom", description: "Nothing is deleted." }, { id: "other", label: "Something else", kind: "custom", requires_text: true, text_placeholder: "Type your answer" }],
+};
+
+before(async () => {
+  run([SERVER], { NOD_ADMIN_TOKEN: ADMIN, NOD_BIND: "127.0.0.1:18931", NOD_DATA_DIR: dir, NOD_DATABASE_URL: `sqlite://${dir}/nod.sqlite`, RUST_LOG: "error" });
+  await up(API + "/health");
+  for (const [id, name, emoji] of [["agents", "Agents", "🤖"], ["backups", "Backups", "💾"], ["releases", "Releases", "🚀"], ["home", "Home automation", "🏠"], ["games", "Games", "🎮"]]) await api("POST", "/api/v1/admin/channels", { id, name, emoji });
+  backups = (await api("POST", "/api/v1/admin/issuer-tokens", { name: "backups", channel_id: "backups" })).token; games = (await api("POST", "/api/v1/admin/issuer-tokens", { name: "games", channel_id: "games" })).token;
+  issuer = (await api("POST", "/api/v1/admin/issuer-tokens", { name: "agents", channel_id: "agents" })).token;
+  browser = await chromium.launch();
+});
+after(async () => { await browser?.close(); kids.forEach((kid) => kid.kill()); });
+
+async function device(port, platform, size, extra = {}) {
+  run([process.execPath, new URL("../dev/shell.mjs", import.meta.url).pathname, String(port), platform]);
+  const base = `http://127.0.0.1:${port}`;
+  await up(base);
+  const page = await browser.newPage({ viewport: size, deviceScaleFactor: 2, ...extra });
+  const errors = [];
+  page.setDefaultTimeout(8000);
+  page.on("pageerror", (e) => { errors.push(e.message); console.error(e.stack); });
+  page.on("console", (m) => { if (m.type() === "error") console.error(m.text()); });
+  await page.route("https://nod.example.ts.net/**", (route) => route.fulfill({ contentType: "image/svg+xml", body: Buffer.from(PICTURE.split(",")[1], "base64") }));
+  await page.goto(base);
+  const { code } = await api("POST", "/api/v1/admin/users/owner/enrollment-codes", {});
+  if (process.env.SHOTS && platform === "ios") await page.screenshot({ path: `${process.env.SHOTS}/pair.png` });
+  await page.fill("[name=server]", API); await page.fill("[name=code]", "WRONGCOD"); await page.click("form button.main");
+  await page.getByRole("alert").waitFor();
+  if (platform === "ios") {
+    await fetch(`${base}/test?scan=${encodeURIComponent(JSON.stringify({ server: API, code }))}`);
+    await page.getByRole("button", { name: "Scan the code" }).click();
+    await page.waitForFunction((want) => document.querySelector("[name=code]").value === want, code).catch(() => {});
+    assert.equal(await page.inputValue("[name=code]"), code);
+  } else await page.fill("[name=code]", code);
+  await page.click("form button.main");
+  await page.getByRole("heading", { name: /^All cards/ }).waitFor();
+  return { page, errors, test: async (q = "") => (await fetch(base + "/test" + q)).json(), shot: (name) => process.env.SHOTS && page.screenshot({ path: `${process.env.SHOTS}/${name}.png` }) };
+}
+const answered = async (id) => { for (let i = 0; i < 50; i++) { const d = await decision(id); if (d.status !== "pending") return d; await new Promise((r) => setTimeout(r, 50)); } throw new Error("still pending"); };
+
+test("on a phone: rich approval, mixed answers, signed only when it grants", async () => {
+  const { page, errors, test: look, shot } = await device(18932, "ios", { width: 390, height: 844 }, { hasTouch: true, isMobile: true });
+  await page.getByText("Nothing needs you.").waitFor();
+  const grant = await card(GRANT), question = await card(QUESTION);
+  const alert = await card({ title: "Backup failed on apps", body_markdown: "Yesterday's copy is still good. To see why:\n\n```\nsudo journalctl -u home-backups-apps -n 20\n```" }, backups);
+  await card({ title: "Price drop: Harbor Lights, $29.99 to $14.99", body_markdown: "50% off until January 4." }, games);
+  await page.getByText("Price drop").waitFor();                      // arrived by itself
+  await page.waitForTimeout(300);
+  assert.equal((await look()).badge, 4);
+  await shot("phone-list");
+
+  // The approval shows everything, and its own signed text is what is on screen.
+  await page.getByText(GRANT.title).click();
+  for (const text of ["rebuild the game", "What changes", "about 6 GB", "Run commands as robin", "Approve for 15 minutes", "Ask me tonight"]) assert.ok(await page.getByText(text).first().isVisible(), text);
+  assert.equal(await page.locator("article img").count(), 1);
+  assert.ok(await page.getByRole("button", { name: "3 more choices below" }).isVisible());
+  await shot("phone-grant");
+  await page.locator(".choices").scrollIntoViewIfNeeded(); await page.waitForTimeout(100);
+  await shot("phone-grant-end");
+  await page.getByRole("button", { name: "Copy" }).click();
+  await page.getByText("Copied").waitFor();
+  assert.equal((await look()).copied, "cmake --build build --target game -j 8");
+  await page.getByRole("link", { name: "the log" }).click();
+  assert.equal((await look()).opened, "https://example.com/log");
+
+  // Refusing Face ID leaves the card waiting.
+  await look("?deny=1");
+  await page.getByRole("button", { name: "Approve", exact: true }).click();
+  await page.waitForTimeout(200);
+  assert.equal((await decision(grant.request_id)).status, "pending");
+  await look("?deny=0");
+
+  // A reply being written survives new cards arriving.
+  await page.getByText("Approve with a condition").click();
+  await page.getByPlaceholder("Only if…").fill("Only the build folder");
+  await card({ title: "Arrived while typing" });
+  await page.waitForTimeout(400);
+  assert.equal(await page.getByPlaceholder("Only if…").inputValue(), "Only the build folder");
+  assert.ok(await page.evaluate(() => document.activeElement.tagName === "TEXTAREA"));
+  await shot("phone-typing");
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByText("Approved: Approve with a condition").waitFor();
+  const done = await answered(grant.request_id);
+  assert.equal(done.decision.text, "Only the build folder");
+  assert.equal(done.decision.signature.verified, true);
+  assert.deepEqual((await look()).asked, [GRANT.title, GRANT.title]);
+  await page.waitForTimeout(100); await shot("phone-approved");
+
+  // The offline checker accepts it, and refuses it once a readable field was changed.
+  const keys = (await api("GET", "/api/v1/admin/devices")).devices.map((d) => ({ user_id: d.user_id, key_id: d.signing_key_id, public_key: d.signing_public_key }));
+  const check = (created) => { for (const [name, value] of Object.entries({ created, decision: done, keys: { keys } })) writeFileSync(`${dir}/${name}.json`, JSON.stringify(value));
+    try { return JSON.parse(execFileSync(VERIFY, ["--request", `${dir}/created.json`, "--decision", `${dir}/decision.json`, "--keys", `${dir}/keys.json`])); } catch (error) { return JSON.parse(error.stdout); } };
+  assert.equal(check(grant).digest_encoder, "card");
+  assert.match(check({ ...grant, request: { ...grant.request, title: "Something harmless" } }).error, /fields differ/);
+
+  // On to the question: a plain choice needs no Face ID and carries no signature.
+  await page.getByRole("button", { name: /^Next/ }).click();
+  await page.getByRole("heading", { name: QUESTION.title }).waitFor();
+  await shot("phone-question");
+  await page.getByText("Tonight's export").click();
+  const choice = await answered(question.request_id);
+  assert.equal(choice.decision.option_id, "new"); assert.equal(choice.decision.signature, undefined);
+  assert.equal((await look()).asked.length, 2);
+
+  await page.getByRole("button", { name: "Back" }).click();
+  // Opening an alert clears it; so does its tick. The list can be narrowed to one channel.
+  await page.getByText("Backup failed on apps").click();
+  assert.equal((await answered(alert.request_id)).decision.option_id, "dismiss");
+  await page.locator(".said", { hasText: "Cleared" }).waitFor(); await page.getByRole("button", { name: "Back" }).click();
+  const pick = async (name) => { await page.getByRole("button", { name: /choose a channel/ }).click(); await page.locator(".menu .channel", { hasText: name }).click(); };
+  await pick("Backups"); await page.getByText("Nothing needs you.").waitFor(); assert.equal(await page.locator(".row").count(), 1);
+  await page.getByRole("button", { name: /choose a channel/ }).click(); await page.waitForTimeout(100); await shot("phone-channels");
+  await page.locator(".menu .channel", { hasText: "All cards" }).click();
+  await page.getByRole("button", { name: "Clear all" }).click();
+  await page.getByText("Nothing needs you.").waitFor();
+  assert.equal((await look()).badge, 0);
+  assert.deepEqual(errors, []);
+});
+
+test("card text can't run code, and a tampered card can't be answered", async () => {
+  const { page, errors } = await device(18933, "ios", { width: 390, height: 844 });
+  await card({ title: "<img src=x onerror=alert(1)>", body_markdown: "<script>window.hit = 1</script>\n\n[x](javascript:window.hit=1) ![p](http://plain.example/a.png) ![q](https://tracker.example/pixel.png)", options: yesNo });
+  await page.getByText("<img src=x onerror=alert(1)>").click();
+  assert.equal(await page.evaluate(() => window.hit), undefined);
+  assert.equal(await page.locator("article img, article a").count(), 0);
+  assert.ok(await page.getByText("Load picture from tracker.example").isVisible());
+  await page.route("**/shell/api", async (route) => {
+    const reply = await route.fetch(), body = await reply.json();
+    for (const r of body.value.body.requests || []) r.id = r.request_id = "someone-elses-card";
+    await route.fulfill({ response: reply, json: body });
+  });
+  await page.evaluate(() => nodEvent("show", "someone-elses-card"));
+  await page.getByText("doesn't match what the server says").waitFor();
+  assert.equal(await page.locator("footer button").count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("on a Mac: list beside the card, search, settings, disconnect", async () => {
+  const { page, errors, shot } = await device(18934, "macos", { width: 1000, height: 660 });
+  await page.getByRole("button", { name: /onerror/ }).waitFor();
+  const grant = await card({ ...GRANT, title: "Merge release 2.4 into main", expires_at: null }), question = await card(QUESTION);
+  await page.getByRole("button", { name: /Merge release/ }).click();
+  await page.waitForTimeout(200); await shot("mac-grant");
+  await page.getByRole("button", { name: "Reject", exact: true }).click();
+  assert.equal((await answered(grant.request_id)).decision.option_id, "reject");
+  await page.getByRole("button", { name: /Which export/ }).first().click();
+  await page.emulateMedia({ colorScheme: "dark" }); await page.waitForTimeout(100); await shot("mac-question-dark");
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.getByText("Something else").click(); await page.getByPlaceholder("Type your answer").fill("Keep the one with sound"); await page.getByRole("button", { name: "Send" }).click();
+  assert.equal((await answered(question.request_id)).decision.text, "Keep the one with sound");
+
+  await page.locator(".rail .channel", { hasText: "Backups" }).click(); assert.equal(await page.locator(".list .row").count(), 1);
+  await page.locator(".rail .channel", { hasText: "All cards" }).click();
+  await page.getByRole("button", { name: "Search" }).click();
+  await page.getByPlaceholder("Search all cards").pressSequentially("merge rel");
+  await page.waitForTimeout(500);
+  assert.equal(await page.locator(".list .row").count(), 1);
+  assert.equal(await page.getByPlaceholder("Search all cards").inputValue(), "merge rel");
+  await page.getByRole("button", { name: "Done" }).click();
+
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("combobox", { name: "Backups" }).selectOption("quiet"); await page.waitForTimeout(200);
+  await page.getByRole("button", { name: "1 hour" }).click();
+  await page.getByText(/Paused until/).waitFor(); await shot("mac-settings");
+  const me = (await api("GET", "/api/v1/admin/devices")).devices.find((d) => d.name === "Studio Mac");
+  assert.deepEqual(me.notification_preferences.muted_channels, ["backups"]); assert.ok(me.notification_preferences.snoozed_until);
+  await page.getByRole("combobox", { name: "Default" }).selectOption("off"); await page.waitForTimeout(300);
+  assert.equal(await page.locator(".rail .channel", { hasText: "Default" }).count(), 0);
+  await page.getByRole("combobox", { name: "Default" }).selectOption("on"); await page.locator(".rail .channel", { hasText: "Default" }).waitFor();
+  await page.getByRole("button", { name: "Disconnect" }).click(); await page.getByRole("button", { name: "Tap again to disconnect" }).click();
+  await page.getByRole("heading", { name: "Pair this device" }).waitFor();
+  assert.ok(!(await api("GET", "/api/v1/admin/devices")).devices.some((d) => d.name === "Studio Mac" && !d.revoked_at));
+  assert.deepEqual(errors, []);
+});

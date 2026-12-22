@@ -1,41 +1,16 @@
-# Non-secret runtime settings. Inject tokens and relay client credentials with
-# environment variables or *_FILE secret mounts; see secrets.example.env.
+# Non-secret runtime settings. Set the admin token with NOD_ADMIN_TOKEN or
+# NOD_ADMIN_TOKEN_FILE; see secrets.example.env.
 bind = "127.0.0.1:8767"
 database_url = "sqlite://.nod/nod.sqlite"
 data_dir = ".nod"
 retention_days = 90
+# Where phones reach Nod, if not the address the admin page is opened on.
+# public_url = "https://nod.example.net"
 
-# Omit for trusted-issuer unrestricted HTTP(S); [] disables callbacks.
-# Revalidated each attempt; restart after changes. Not DNS/SSRF isolation.
-# callback_allowed_origins = ["https://automation.example.com"]
-
-# Optional, default-off lifecycle publisher. No stream administration.
-# Set URL plus exactly one authentication file. Mount read-only, mode 0600.
-# No raw broker secrets in TOML/env/URL userinfo. Env overrides:
-# NOD_NATS_URL, NOD_NATS_CREDENTIALS_FILE, NOD_NATS_TOKEN_FILE,
-# NOD_NATS_EXPECTED_STREAM.
-# [integrations.nats]
-# url = "tls://broker.example.com:4222"
-# expected_stream = "TOWER"
-# credentials_file = "/secrets/nod.creds"
-# OR replace credentials_file with a raw token file (no JWT rebuild):
-# token_file = "/secrets/nod.token"
-# Alternatively, exclusive username/password-file authentication:
-# user = "nod"
-# password_file = "/secrets/nod.password"
-# inbox_prefix = "_INBOX_nod"
-# Token: nonempty, no whitespace/controls except optional final LF/CRLF.
-
-[notifications.apns_relay]
-url = ""
-native_app_id = ""
-client_cert_path = ""
-client_key_path = ""
-ca_cert_path = ""
-
-[device_attestation.apple_app_attest]
-mode = "report_only"
-# Your 10-character Apple Developer team ID. Leave team_id out to skip App Attest.
-team_id = "YOUR_TEAM_ID"
-bundle_ids = ["com.batteryshark.Boop"]
-environment = "production"
+# Push to the iPhone app. Omit to deliver over the WebSocket only.
+# [notifications.apns_direct]
+# bundle_id = "com.yourname.Boop"
+# team_id = "YOUR_TEAM_ID"
+# key_id = "YOUR_KEY_ID"
+# private_key_path = "/secrets/AuthKey_XXXXXXXXXX.p8"
+# environment = "production"

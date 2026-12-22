@@ -1,44 +1,12 @@
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use nod_client_core::{
-    build_decision_signature, DecisionSigningRequest, DeviceSigner, StoredSigningKey,
-};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 use super::support::TestApp;
 use super::support::*;
 
 const ADMIN: Option<&str> = Some("admin-test-token");
-
-async fn signed_device(app: &TestApp) -> (StoredSigningKey, String, String) {
-    let signer = StoredSigningKey::generate();
-    let (_, code) = app
-        .request(
-            Method::POST,
-            "/api/v1/admin/users/owner/enrollment-codes",
-            ADMIN,
-            Some(json!({})),
-        )
-        .await;
-    let (status, enrolled) = app
-        .request(
-            Method::POST,
-            "/api/v1/enroll",
-            None,
-            Some(json!({
-                "code": code["code"], "device_name": "Signed client", "platform": "linux",
-                "signing_key": signer.device_signing_key().unwrap(),
-            })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{enrolled}");
-    (
-        signer,
-        enrolled["device_id"].as_str().unwrap().to_string(),
-        enrolled["token"].as_str().unwrap().to_string(),
-    )
-}
 
 fn approval(title: &str) -> Value {
     json!({"title": title, "options": [{"id":"approve", "label":"Approve", "kind":"approve"}]})
@@ -113,10 +81,11 @@ async fn cancellation_and_last_per_user_decision_have_one_winner() {
 }
 
 #[tokio::test]
-async fn client_signer_accepts_private_http_and_websocket_projections() {
+async fn a_device_can_sign_a_private_card_from_http_or_the_socket() {
     let app = TestApp::new().await;
     app.create_user("other", "Other recipient").await;
-    let (signer, device_id, token) = signed_device(&app).await;
+    let (_, token) = app.enroll_device("Signed client", "linux").await;
+    let signer = app.signer_for(&token);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let router = app.router.clone();
@@ -170,17 +139,7 @@ async fn client_signer_accepts_private_http_and_websocket_projections() {
                 .to_string()
                 .contains(created["request"]["request_digest"].as_str().unwrap()));
             let request: nod_proto::Request = serde_json::from_value(request_value).unwrap();
-            let signature = build_decision_signature(
-                &signer,
-                DecisionSigningRequest {
-                    request: &request,
-                    option_id: "approve",
-                    text: None,
-                    user_id: "owner",
-                    device_id: &device_id,
-                },
-            )
-            .unwrap();
+            let signature = sign_card(&signer, &request, "approve", None);
             let (status, response) = app
                 .request(
                     Method::POST,
@@ -257,7 +216,8 @@ async fn revocation_closes_a_socket_without_client_cooperation() {
 async fn deleted_users_and_revoked_devices_keep_verifiable_evidence() {
     let app = TestApp::new().await;
     app.create_user("other", "Other recipient").await;
-    let (signer, device_id, token) = signed_device(&app).await;
+    let (device_id, token) = app.enroll_device("Signed client", "linux").await;
+    let signer = app.signer_for(&token);
     let mut body = approval("Durable receipt");
     body["recipients"] = json!(["owner", "other"]);
     body["decision_resolution"] = json!("per_user");
@@ -274,17 +234,7 @@ async fn deleted_users_and_revoked_devices_keep_verifiable_evidence() {
         )
         .await;
     let request: nod_proto::Request = serde_json::from_value(view["request"].clone()).unwrap();
-    let signature = build_decision_signature(
-        &signer,
-        DecisionSigningRequest {
-            request: &request,
-            option_id: "approve",
-            text: None,
-            user_id: "owner",
-            device_id: &device_id,
-        },
-    )
-    .unwrap();
+    let signature = sign_card(&signer, &request, "approve", None);
     let (status, _) = app
         .request(
             Method::POST,
@@ -329,7 +279,10 @@ async fn deleted_users_and_revoked_devices_keep_verifiable_evidence() {
     .fetch_one(&app.pool)
     .await
     .unwrap();
-    assert_eq!(retained_key, signer.public_key().unwrap());
+    assert_eq!(
+        retained_key,
+        nod_proto::public_key_for(&signer.private_key).unwrap()
+    );
     let (status, _) = app
         .request(
             Method::POST,
@@ -401,4 +354,25 @@ async fn deleted_users_and_revoked_devices_keep_verifiable_evidence() {
         &restored_receipt.signature,
     )
     .unwrap();
+}
+
+#[tokio::test]
+async fn an_already_expired_card_is_refused_but_an_exact_retry_still_finds_its_card() {
+    let app = TestApp::new().await;
+    let admin = Some("admin-test-token");
+    let url = "/api/v1/admin/test-requests";
+    let dead = json!({"title":"Dead on arrival","expires_at":"2020-01-01T00:00:00Z"});
+    let (status, body) = app.request(Method::POST, url, admin, Some(dead)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let soon = chrono::Utc::now() + chrono::Duration::milliseconds(300);
+    let card = json!({"title":"Short","expires_at":soon,"idempotency_key":"once"});
+    let (status, first) = app
+        .request(Method::POST, url, admin, Some(card.clone()))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    let (status, retry) = app.request(Method::POST, url, admin, Some(card)).await;
+    assert_eq!(status, StatusCode::OK, "{retry}");
+    assert_eq!(retry["request_id"], first["request_id"]);
 }

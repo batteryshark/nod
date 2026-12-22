@@ -162,37 +162,13 @@ const fs = require("fs");
 
 const version = process.argv[2];
 
-function writeJson(path, update) {
-  const data = JSON.parse(fs.readFileSync(path, "utf8"));
-  update(data);
-  fs.writeFileSync(path, JSON.stringify(data, null, 2) + "\n");
-}
-
-writeJson("client/nod-desktop/package.json", data => {
-  data.version = version;
-});
-
-writeJson("client/nod-desktop/package-lock.json", data => {
-  data.version = version;
-  if (data.packages && data.packages[""]) {
-    data.packages[""].version = version;
-  }
-});
-
-writeJson("client/nod-desktop/src-tauri/tauri.conf.json", data => {
-  data.version = version;
-});
-
 const cargoPath = "Cargo.toml";
 const cargo = fs.readFileSync(cargoPath, "utf8");
-const nextCargo = cargo.replace(
-  /(\[workspace\.package\]\nversion = ")[^"]+(")/,
-  `$1${version}$2`,
-);
-if (nextCargo === cargo) {
+const pattern = /(\[workspace\.package\]\nversion = ")[^"]+(")/;
+if (!pattern.test(cargo)) {
   throw new Error("could not find [workspace.package] version in Cargo.toml");
 }
-fs.writeFileSync(cargoPath, nextCargo);
+fs.writeFileSync(cargoPath, cargo.replace(pattern, `$1${version}$2`));
 NODE
   cargo metadata --format-version 1 >/dev/null
 }
@@ -217,9 +193,7 @@ write_release_notes() {
     echo "## Artifacts"
     echo
     echo "- \`Nod-${version}.dmg\`"
-    echo "- \`nod-desktop-${tag_name}-x86_64-pc-windows-msvc.zip\`"
     echo "- \`nod-server-${tag_name}-<target>.tar.gz\` / \`.zip\`"
-    echo "- \`nod-tui-${tag_name}-<target>.tar.gz\` / \`.zip\`"
     echo "- \`ghcr.io/batteryshark/nod-server:${tag_name}\`"
     echo "- \`SHA256SUMS\`"
   } > "$release_notes_path"
@@ -250,12 +224,12 @@ NODE
 
 run_release_gate() {
   info "Running local release gate"
-  scripts/prepare-test-fixtures
   cargo test --workspace
   cargo fmt --check
   cargo clippy --all-targets -- -D warnings
-  (cd client/nod-apple && swift test)
-  (cd client/nod-desktop && npm run typecheck && npm test && npm run drift-check)
+  cargo build -p nod-server -p nod-verify
+  (cd client/app/tests && npm ci && npx playwright install chromium && npm test)
+  (cd server/nod-server/admin-tests && npm ci && npx playwright install chromium && npm test)
   server/nod-server/scripts/nod-smoke
 }
 
@@ -265,12 +239,9 @@ commit_and_tag() {
     Cargo.toml \
     Cargo.lock \
     CHANGELOG.md \
-    client/nod-desktop/package.json \
-    client/nod-desktop/package-lock.json \
-    client/nod-desktop/src-tauri/tauri.conf.json \
     "$release_notes_path"
 
-  git commit -m "Prepare Nod ${tag_name} release"
+  git diff --cached --quiet || git commit -m "Prepare Nod ${tag_name} release"
   git tag -a "$tag_name" -m "Nod ${version}"
 }
 

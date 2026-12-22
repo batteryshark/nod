@@ -38,13 +38,6 @@ pub async fn record_decision(
         DecisionResolution::Shared => resolve_shared_request(transaction, &decision).await?,
     }
     let updated = get_request_on(transaction, request_id).await?;
-    crate::db::lifecycle::append_lifecycle_on(
-        transaction,
-        &updated,
-        "nod.answer.recorded",
-        Some(&decision),
-    )
-    .await?;
     Ok(updated)
 }
 
@@ -309,8 +302,7 @@ async fn verified_decision_signature(
         return Ok(None);
     };
 
-    // A device decision is only ever recorded with a verified signature. Rows
-    // enrolled before keys were mandatory stay readable but cannot decide.
+    // Rows enrolled before keys were mandatory stay readable but cannot decide.
     let device_has_key = actor_device
         .signing_public_key
         .as_deref()
@@ -325,9 +317,14 @@ async fn verified_decision_signature(
         ));
     }
     let Some(provided) = provided else {
-        return Err(ApiError::BadRequest(
-            "signed decision payload is required".to_string(),
-        ));
+        // Only an approval grants anything, so only an approval must be signed.
+        // A value answer is checked together with its signature.
+        if option.kind.grants() || request.answer_field.is_some() {
+            return Err(ApiError::BadRequest(
+                "this answer must be signed".to_string(),
+            ));
+        }
+        return Ok(None);
     };
 
     let (request_digest, signing_payload) = signing::verify_value_decision_signature(
@@ -424,19 +421,6 @@ mod tests {
         .await;
         assert!(matches!(result, Err(ApiError::Conflict(_))));
         tx.rollback().await.unwrap();
-        sqlx::raw_sql("CREATE TRIGGER fail_expiry BEFORE INSERT ON lifecycle_events WHEN NEW.kind='nod.request.expired' BEGIN SELECT RAISE(ABORT,'injected'); END;")
-            .execute(&pool).await.unwrap();
-        assert!(crate::db::expire_due_requests(&pool).await.is_err());
-        let status: String = sqlx::query_scalar("SELECT status FROM requests WHERE id=?")
-            .bind(&created.request_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(status, "pending");
-        sqlx::query("DROP TRIGGER fail_expiry")
-            .execute(&pool)
-            .await
-            .unwrap();
         let expired = crate::db::expire_due_requests(&pool).await.unwrap();
         assert_eq!(expired.len(), 1);
         assert_eq!(expired[0].id, created.request_id);

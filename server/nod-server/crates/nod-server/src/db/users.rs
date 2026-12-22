@@ -132,6 +132,18 @@ pub async fn update_user(
     get_user(pool, user_id).await
 }
 
+/// The one person a server belongs to: `owner`, or whoever is there instead.
+pub async fn owner(pool: &SqlitePool) -> Result<Option<User>, ApiError> {
+    sqlx::query(
+        "SELECT id, name, created_at, updated_at FROM users WHERE deleted_at IS NULL ORDER BY id != ?, created_at LIMIT 1",
+    )
+    .bind(super::DEFAULT_USER_ID)
+    .fetch_optional(pool)
+    .await?
+    .map(row_to_user)
+    .transpose()
+}
+
 pub async fn get_user(pool: &SqlitePool, user_id: &str) -> Result<User, ApiError> {
     let row = sqlx::query(
         r#"

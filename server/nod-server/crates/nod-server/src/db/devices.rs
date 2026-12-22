@@ -2,7 +2,7 @@ use sqlx::{Row, SqlitePool};
 
 use super::{
     get_user, list_channels_for_device, now_string,
-    rows::{row_to_attestation_summary, row_to_device, row_to_user_device},
+    rows::{row_to_device, row_to_user_device},
     validation::parse_time,
     DEFAULT_USER_ID,
 };
@@ -27,20 +27,10 @@ pub async fn list_devices_for_admin(pool: &SqlitePool) -> Result<Vec<AdminDevice
             d.signing_key_algorithm,
             d.signing_public_key,
             d.notification_sound, d.notification_preferences_json,
-            da.provider AS attestation_provider,
-            da.status AS attestation_status,
-            da.key_id AS attestation_key_id,
-            da.team_id AS attestation_team_id,
-            da.bundle_id AS attestation_bundle_id,
-            da.environment AS attestation_environment,
-            da.verified_at AS attestation_verified_at,
-            da.failure_reason AS attestation_failure_reason,
             d.last_seen_at,
             d.created_at
         FROM devices d
         LEFT JOIN users u ON u.id = d.user_id
-        LEFT JOIN device_attestations da
-            ON da.device_id = d.id AND da.provider = 'apple_app_attest'
         WHERE d.revoked_at IS NULL
         ORDER BY d.created_at DESC
         "#,
@@ -71,7 +61,6 @@ pub async fn list_devices_for_admin(pool: &SqlitePool) -> Result<Vec<AdminDevice
             notification_preferences: serde_json::from_str(
                 &row.get::<String, _>("notification_preferences_json"),
             )?,
-            attestation: row_to_attestation_summary(&row)?,
             last_seen_at: parse_time(row.get("last_seen_at"))?,
             created_at: parse_time(row.get("created_at"))?,
             subscriptions,
@@ -123,18 +112,8 @@ pub async fn list_user_devices(
         SELECT d.id, COALESCE(d.user_id, ?) AS user_id, d.name, d.platform,
             d.native_app_id, d.push_provider, d.push_token, d.signing_key_id, d.signing_key_algorithm,
             d.signing_public_key, d.notification_sound, d.notification_preferences_json,
-            da.provider AS attestation_provider,
-            da.status AS attestation_status,
-            da.key_id AS attestation_key_id,
-            da.team_id AS attestation_team_id,
-            da.bundle_id AS attestation_bundle_id,
-            da.environment AS attestation_environment,
-            da.verified_at AS attestation_verified_at,
-            da.failure_reason AS attestation_failure_reason,
             d.last_seen_at, d.created_at
         FROM devices d
-        LEFT JOIN device_attestations da
-            ON da.device_id = d.id AND da.provider = 'apple_app_attest'
         WHERE d.revoked_at IS NULL AND COALESCE(d.user_id, ?) = ?
         ORDER BY d.created_at DESC
         "#,
@@ -214,18 +193,8 @@ async fn get_user_device(
         SELECT d.id, COALESCE(d.user_id, ?) AS user_id, d.name, d.platform,
             d.native_app_id, d.push_provider, d.push_token, d.signing_key_id, d.signing_key_algorithm,
             d.signing_public_key, d.notification_sound, d.notification_preferences_json,
-            da.provider AS attestation_provider,
-            da.status AS attestation_status,
-            da.key_id AS attestation_key_id,
-            da.team_id AS attestation_team_id,
-            da.bundle_id AS attestation_bundle_id,
-            da.environment AS attestation_environment,
-            da.verified_at AS attestation_verified_at,
-            da.failure_reason AS attestation_failure_reason,
             d.last_seen_at, d.created_at
         FROM devices d
-        LEFT JOIN device_attestations da
-            ON da.device_id = d.id AND da.provider = 'apple_app_attest'
         WHERE d.id = ? AND d.revoked_at IS NULL AND COALESCE(d.user_id, ?) = ?
         "#,
     )

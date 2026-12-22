@@ -55,7 +55,7 @@ pub(super) async fn rows_to_requests(
     for row in sqlx::query("SELECT * FROM request_options WHERE request_id IN (SELECT value FROM json_each(?)) ORDER BY rowid")
         .bind(&ids_json).fetch_all(&mut *connection).await? {
         related.entry(row.get("request_id")).or_default().options.push(RequestOption {
-            id: row.get("option_id"), label: row.get("label"),
+            id: row.get("option_id"), label: row.get("label"), description: row.get("description"),
             kind: crate::models::OptionKind::from(row.get::<String, _>("kind").as_str()),
             style: row.get("style"), requires_text: row.get::<i64, _>("requires_text") == 1,
             text_placeholder: row.get("text_placeholder"), destructive: row.get::<i64, _>("destructive") == 1,
@@ -80,10 +80,6 @@ fn request_from_rows(row: SqliteRow, related: RelatedRows) -> Result<DecisionReq
     let commitment = nod_proto::recipients_commitment(&related.recipients, &salt)
         .map_err(|err| ApiError::Internal(err.to_string()))?;
     let mut request = DecisionRequest {
-        risk_advice: row
-            .get::<Option<String>, _>("risk_advice_json")
-            .map(|v| serde_json::from_str(&v))
-            .transpose()?,
         answer_field: row
             .get::<Option<String>, _>("answer_field_json")
             .map(|v| serde_json::from_str::<nod_proto::AnswerField>(&v))
@@ -116,6 +112,7 @@ fn request_from_rows(row: SqliteRow, related: RelatedRows) -> Result<DecisionReq
         options: related.options,
         private_recipients: false,
         signing: None,
+        card: row.get("card"),
     };
     let (version, digest) = if let Some(field) = &request.answer_field {
         (

@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+# Upgrade Nod on its VM. Run as root from the folder build-upgrade.sh packed, which also holds nod-server, nodctl and
+# ports.sh.
+#
+#   check   try the new version on a copy of the data and say what would change. Changes nothing.
+#   go      check, back up with Nod stopped, then upgrade. Goes back by itself if Nod doesn't come up.
+#   undo    put back everything the last upgrade replaced, the data too. Cards made since then are set aside.
+#
+# go stops if a device would have to pair again or a sender used a removed feature lately; "go anyway" accepts that.
+set -euo pipefail
+umask 077
+[ "$(id -u)" -eq 0 ] || exec sudo "$0" "$@"
+HERE=$(cd "$(dirname "$0")" && pwd)
+. /etc/nod/build.env
+BIN=/usr/local/bin/nod-server
+CTL=/usr/local/sbin/nodctl
+DATA=/var/lib/nod
+KEPT=/var/backups/nod
+die() { echo "$*" >&2; exit 1; }
+
+# As the nod user, with no network but loopback, so a copied push queue can't reach a phone.
+try_on_copy() {
+    local copy=$1
+    systemd-run -q --wait --pipe --collect --uid=nod --gid=nod -p PrivateNetwork=yes -p WorkingDirectory="$copy" \
+        -p EnvironmentFile=/etc/nod/nod.env python3 -I - "$copy" "$NOD_NAME" <<'PY'
+import json, os, sqlite3, subprocess, sys, time, urllib.request
+from datetime import datetime, timedelta, timezone
+copy, host = sys.argv[1:]
+db = sqlite3.connect(copy + '/nod.sqlite')
+rows = lambda sql, *a: db.execute(sql, a).fetchall()
+
+def kept():
+    return {'channels': rows('SELECT id FROM channels ORDER BY id'),
+            'people': rows('SELECT id FROM users WHERE deleted_at IS NULL ORDER BY id'),
+            'senders': rows('SELECT id FROM issuer_tokens WHERE revoked_at IS NULL ORDER BY id')}
+devices = lambda: rows('SELECT id, name, platform FROM devices WHERE revoked_at IS NULL ORDER BY name')
+
+before, had = kept(), devices()
+since = (datetime.now(timezone.utc) - timedelta(days=30)).strftime('%Y-%m-%d')
+removed = {'callback_url': 'callback_url IS NOT NULL', 'answer_field': 'answer_field_json IS NOT NULL'}
+if rows("SELECT 1 FROM sqlite_master WHERE name = 'request_origins'"):
+    removed['origin'] = 'r.id IN (SELECT request_id FROM request_origins)'
+used = ['%s sent %d cards with %s, last on %s' % (name or 'the admin token', n, field, last[:10])
+        for field, where in removed.items() for name, n, last in rows(
+            'SELECT t.name, count(*), max(r.created_at) FROM requests r LEFT JOIN issuer_tokens t '
+            'ON t.id = r.created_by_issuer_token_id WHERE r.created_at >= ? AND ' + where + ' GROUP BY 1', since)]
+db.close()
+
+env = dict(os.environ, NOD_BIND='127.0.0.1:8767', NOD_DATA_DIR=copy, NOD_DATABASE_URL='sqlite://%s/nod.sqlite' % copy,
+           NOD_PUBLIC_URL='https://' + host)
+token = env.get('NOD_ADMIN_TOKEN') or open(env['NOD_ADMIN_TOKEN_FILE']).read().strip()
+log = open(copy + '/log', 'w+')
+server = subprocess.Popen([copy + '/nod-server'], env=env, stdout=log, stderr=log)
+for _ in range(60):
+    time.sleep(0.5)
+    try:
+        urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8767/api/v1/admin/overview',
+                               headers={'Authorization': 'Bearer ' + token}), timeout=5).close()
+        break
+    except OSError:
+        if server.poll() is not None:
+            break
+else:
+    server.kill()
+if server.poll() is not None:
+    log.seek(0)
+    sys.exit('The new version does not start on a copy of your data:\n' + ''.join(log.readlines()[-6:]))
+server.terminate()
+server.wait()
+
+db = sqlite3.connect(copy + '/nod.sqlite')
+after = kept()
+lost = [what for what in before if before[what] != after[what]]
+if lost:
+    sys.exit('The new version changed the list of %s on a copy of your data.' % ' and '.join(lost))
+stay = {d[0] for d in devices()}
+print('devices:')
+for i, name, platform in had:
+    print('  %s (%s): %s' % (name, platform, 'stays paired' if i in stay else 'MUST PAIR AGAIN'))
+print('senders:')
+for name, channel, last in rows('SELECT t.name, t.channel_id, max(r.created_at) FROM issuer_tokens t LEFT JOIN requests r '
+                                'ON r.created_by_issuer_token_id = t.id WHERE t.revoked_at IS NULL GROUP BY t.id ORDER BY t.name'):
+    print('  %s: %s, last card %s' % (name, 'channel ' + channel if channel else 'PICK ITS CHANNEL in admin',
+                                      last[:10] if last else 'not kept'))
+for line in used:
+    print('REMOVED FEATURE: ' + line)
+sys.exit(3 if used or len(stay) < len(had) else 0)
+PY
+}
+
+check() {
+    local copy result=0
+    cmp -s "$HERE/nod-server" $BIN && { echo "Nod already runs this version."; exit 0; }
+    [ -f "$HERE/nod-server" ] && [ -f "$HERE/nodctl" ] && [ -f "$HERE/ports.sh" ] || die "This folder is incomplete."
+    ! ldd "$HERE/nod-server" | grep 'not found' || die "nod-server needs those libraries."
+    # nodctl writes nod.env again from live.env, so a setting added only to nod.env would be lost.
+    [ "$(cat /etc/nod/mode)" != live ] || grep -v '^NOD_PUBLIC_URL=' /etc/nod/nod.env | cmp -s - /etc/nod/live.env \
+        || die "nod.env was edited by hand: put those settings in /etc/nod/live.env too. Nothing was changed."
+    copy=$(mktemp -d /var/lib/nod-check.XXXXXX)
+    trap "rm -rf '$copy'" EXIT
+    python3 -I -c 'import sqlite3, sys
+sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True).backup(sqlite3.connect(sys.argv[2]))' $DATA/nod.sqlite "$copy/nod.sqlite" \
+        && install -m 755 "$HERE/nod-server" "$copy/nod-server" && chown -R nod:nod "$copy" \
+        || die "Couldn't copy the data. Nothing was changed."
+    try_on_copy "$copy" || result=$?
+    [ $result -eq 0 ] || [ $result -eq 3 ] || die "Nothing was changed."
+    return $result
+}
+
+# Everything Nod owns, copied while it is stopped.
+back_up() {
+    cp -a $DATA "$1/data" && cp -a /etc/nod "$1/etc" \
+        && cp -a $BIN $CTL /etc/caddy/Caddyfile /etc/nftables.conf "$1/" && sync
+}
+
+swap() {
+    install -m 755 "$HERE/nod-server" $BIN && install -m 755 "$HERE/nodctl" $CTL \
+        && install -m 644 "$HERE/ports.sh" /etc/nod/ports.sh && $CTL mode "$(cat /etc/nod/mode)" && answers
+}
+
+answers() {  # the way a phone reaches it: through Caddy, with the real certificate name
+    local i
+    for i in $(seq 20); do
+        curl -fsSk -m 3 --resolve "$NOD_NAME:443:127.0.0.1" "https://$NOD_NAME/health" >/dev/null 2>&1 && return 0
+        sleep 1
+    done
+    echo "no answer on https://$NOD_NAME/health"
+    return 1
+}
+
+put_back() {
+    local from=$1
+    systemctl stop nod
+    [ -d "$from/data" ] || die "$from holds no data. Nod is stopped."
+    mv $DATA "$from/data-after-upgrade" && cp -a "$from/data" $DATA
+    install -m 755 "$from/nod-server" $BIN
+    install -m 755 "$from/nodctl" $CTL
+    cp -a "$from/etc/nod.env" "$from/etc/ports.sh" /etc/nod/
+    cp -a "$from/Caddyfile" /etc/caddy/Caddyfile
+    cp -a "$from/nftables.conf" /etc/nftables.conf
+    systemctl restart nftables caddy
+    systemctl start nod
+    rm -f $KEPT/last
+    answers
+}
+
+go() {
+    local result=0 to
+    check || result=$?
+    [ $result -eq 0 ] || [ "${1:-}" = anyway ] || die "Stopped because of the lines in capitals. Nothing was changed."
+    to=$KEPT/$(date +%Y%m%d-%H%M%S)
+    install -d -m 700 $KEPT "$to"
+    [ "$(df --output=avail -k $KEPT | tail -1)" -gt $(($(du -sk $DATA | cut -f1) * 3 + 100000)) ] \
+        || die "Not enough disk space for a backup. Nothing was changed."
+    trap '' HUP  # a dropped connection must not leave Nod stopped
+    systemctl stop nod
+    back_up "$to" >"$to/log" 2>&1 || { systemctl start nod; die "The backup failed, so Nod runs as before: $(tail -3 "$to/log")"; }
+    ln -sfn "$to" $KEPT/last
+    if ! swap >>"$to/log" 2>&1; then
+        put_back "$to" >>"$to/log" 2>&1 || die "The upgrade failed and so did going back. See $to/log."
+        die "The upgrade failed, so the old version is back. $(tail -5 "$to/log")"
+    fi
+    echo "Upgraded. Admin: https://$NOD_NAME:8444/admin"
+    echo "Backup: $to"
+}
+
+undo() {
+    local from
+    from=$(readlink -e $KEPT/last) || die "No upgrade to undo."
+    trap '' HUP
+    put_back "$from" >>"$from/log" 2>&1 || die "Nod does not answer yet. See $from/log."
+    echo "The old version and its data are back. Newer data: $from/data-after-upgrade"
+}
+
+case ${1:-} in
+    check) check && echo "Ready. Nothing was changed." || echo "Read the lines in capitals first. Nothing was changed." ;;
+    go) go "${2:-}" ;;
+    undo) undo ;;
+    *) awk 'NR > 1 && !/^#/ {exit} NR > 1' "$0"; exit 1 ;;
+esac

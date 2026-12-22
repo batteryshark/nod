@@ -92,10 +92,6 @@ async fn enroll_endpoint_returns_account_shape() {
     assert_eq!(enrolled["devices"][0]["has_signing_key"], true);
     assert_eq!(enrolled["devices"][0]["signing_key_id"], key_id);
     assert_eq!(enrolled["devices"][0]["signing_public_key"], public_key);
-    assert!(
-        enrolled["devices"][0]["attestation"].is_null(),
-        "{enrolled}"
-    );
     assert!(enrolled["token"]
         .as_str()
         .unwrap()
@@ -207,29 +203,44 @@ async fn legacy_keyless_device_cannot_decide_without_a_key() {
 }
 
 #[tokio::test]
-async fn keyed_device_cannot_decide_without_a_signature() {
+async fn only_an_approval_needs_a_signature() {
     let app = TestApp::new().await;
     let (_device_id, device_token) = app.enroll_device("Phone", "ios").await;
     let issuer_token = app.issuer_token().await;
-    let (status, created) = app
-        .request(
-            Method::POST,
-            "/api/v1/requests",
-            Some(&issuer_token),
-            Some(json!({ "channel_id": "default", "title": "Unsigned" })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{created}");
-    let request_id = created["request_id"].as_str().unwrap();
-    let (status, rejected) = app
-        .request(
-            Method::POST,
-            &format!("/api/v1/requests/{request_id}/options/dismiss"),
-            Some(&device_token),
-            Some(json!({})),
-        )
-        .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+    let options = json!([
+        { "id": "approve", "label": "Approve", "kind": "approve" },
+        { "id": "later", "label": "Later", "kind": "custom", "description": "Ask me tonight." },
+        { "id": "reject", "label": "Reject", "kind": "reject" }
+    ]);
+    for (option, expected) in [
+        ("approve", StatusCode::BAD_REQUEST),
+        ("later", StatusCode::OK),
+        ("reject", StatusCode::OK),
+    ] {
+        let (status, created) = app
+            .request(
+                Method::POST,
+                "/api/v1/requests",
+                Some(&issuer_token),
+                Some(json!({ "channel_id": "default", "title": "Ship", "options": options })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        assert_eq!(
+            created["request"]["options"][1]["description"],
+            "Ask me tonight."
+        );
+        let request_id = created["request_id"].as_str().unwrap();
+        let (status, answered) = app
+            .request(
+                Method::POST,
+                &format!("/api/v1/requests/{request_id}/options/{option}"),
+                Some(&device_token),
+                Some(json!({})),
+            )
+            .await;
+        assert_eq!(status, expected, "{option}: {answered}");
+    }
 }
 
 #[tokio::test]
@@ -270,75 +281,6 @@ async fn push_registration_requires_native_app_id() {
             .contains("native app id"),
         "{rejected}"
     );
-}
-
-#[tokio::test]
-async fn malformed_attestation_is_recorded_without_blocking_enrollment() {
-    let app = TestApp::new_with_config(|config| {
-        config.device_attestation.apple_app_attest.team_id = Some("YOUR_TEAM_ID".to_string());
-        config.device_attestation.apple_app_attest.bundle_ids =
-            vec!["com.batteryshark.Boop".to_string()];
-    })
-    .await;
-
-    let (status, enrollment) = app
-        .request(
-            Method::POST,
-            "/api/v1/admin/users/owner/enrollment-codes",
-            Some("admin-test-token"),
-            Some(json!({ "expires_in_seconds": 600 })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{enrollment}");
-    let code = enrollment["code"].as_str().unwrap();
-
-    let (status, enrolled) = app
-        .request(
-            Method::POST,
-            "/api/v1/enroll",
-            None,
-            Some(json!({
-                "code": code,
-                "device_name": "Phone",
-                "platform": "ios",
-                "signing_key": test_signing_key_json(),
-                "attestation": {
-                    "provider": "apple_app_attest",
-                    "key_id": "test-key-id",
-                    "attestation_object": "not-cbor"
-                }
-            })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{enrolled}");
-    assert_eq!(
-        enrolled["devices"][0]["attestation"]["status"], "failed",
-        "{enrolled}"
-    );
-    assert_eq!(
-        enrolled["devices"][0]["attestation"]["provider"], "apple_app_attest",
-        "{enrolled}"
-    );
-    assert!(
-        enrolled["devices"][0]["attestation"]["failure_reason"]
-            .as_str()
-            .unwrap()
-            .contains("attestation object"),
-        "{enrolled}"
-    );
-    assert!(!enrolled.to_string().contains("not-cbor"), "{enrolled}");
-
-    let (status, devices) = app
-        .request(
-            Method::GET,
-            "/api/v1/admin/devices",
-            Some("admin-test-token"),
-            None,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{devices}");
-    assert_eq!(devices["devices"][0]["attestation"]["status"], "failed");
-    assert!(!devices.to_string().contains("not-cbor"), "{devices}");
 }
 
 #[tokio::test]

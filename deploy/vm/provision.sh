@@ -10,7 +10,8 @@ CLOUDFLARED_DEB_SHA256=463f9762f77350d19cccfa2e8a518f7d69465af9532ef68427c6d1f74
 echo "==> packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
-apt-get install -y -q --no-install-recommends nftables caddy ca-certificates curl libssl3t64 python3 openssl
+apt-get install -y -q --no-install-recommends nftables ca-certificates curl python3 openssl
+"$HERE/caddy.sh"
 systemctl disable -q --now caddy-api.service 2>/dev/null || true
 
 echo "==> sshd: keys only, no root"

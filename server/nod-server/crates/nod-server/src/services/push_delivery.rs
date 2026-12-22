@@ -1,11 +1,11 @@
 use std::time::Duration;
 
-use nod_apns_relay::error::DeliveryFailure;
 use tokio::task::JoinSet;
 
 use crate::{
     db,
     models::{DecisionRequest, Device, RequestStatus},
+    push::DeliveryFailure,
     state::AppState,
 };
 use db::push_deliveries::MAX_ATTEMPTS;
@@ -89,15 +89,9 @@ async fn deliver_inner(state: &AppState, mut job: PushJob, #[cfg(test)] fail_pre
             result
         };
         let (device, request) = match result {
-            Ok(Some(target)) => target,
-            Ok(None) => {
-                record_status(
-                    state,
-                    &job,
-                    "skipped",
-                    Some("request handled, alerts muted/snoozed, device revoked, or push route unavailable"),
-                )
-                .await;
+            Ok(Ok(target)) => target,
+            Ok(Err(reason)) => {
+                record_status(state, &job, "skipped", Some(reason)).await;
                 return;
             }
             Err(_) => {
@@ -147,16 +141,13 @@ async fn send_to_provider(
     device: &Device,
     request: &DecisionRequest,
 ) -> anyhow::Result<()> {
-    tokio::time::timeout(
-        Duration::from_secs(15),
-        state.push.push_request(device, request),
-    )
-    .await
-    .map_err(|_| DeliveryFailure {
-        message: "push delivery timed out".to_string(),
-        retryable: true,
-        invalid_token: false,
-    })?
+    tokio::time::timeout(Duration::from_secs(15), state.push.send(device, request))
+        .await
+        .map_err(|_| DeliveryFailure {
+            message: "push delivery timed out".to_string(),
+            retryable: true,
+            invalid_token: false,
+        })?
 }
 
 fn retryable_failure(error: &anyhow::Error) -> bool {
@@ -187,37 +178,44 @@ async fn clear_rejected_token(state: &AppState, job: &PushJob, device: &Device) 
 async fn prepare_delivery(
     state: &AppState,
     job: &PushJob,
-) -> Result<Option<(Device, DecisionRequest)>, crate::error::ApiError> {
+) -> Result<Result<(Device, DecisionRequest), &'static str>, crate::error::ApiError> {
     let device = match db::get_device(&state.pool, &job.device_id).await {
         Ok(device) => device,
-        Err(crate::error::ApiError::NotFound) => return Ok(None),
+        Err(crate::error::ApiError::NotFound) => return Ok(Err("device removed")),
         Err(error) => return Err(error),
     };
-    if !state.push.has_route(&device) || device.push_token.is_none() {
-        return Ok(None);
+    if device.push_token.is_none() {
+        return Ok(Err(push_deliveries::NOT_REGISTERED));
+    }
+    if !state.push.reaches(&device) {
+        return Ok(Err("alerts are off on this server"));
     }
     if !db::request_delivery_eligible(&state.pool, &job.request_id, &device.user_id).await? {
-        return Ok(None);
+        return Ok(Err("no longer in this channel"));
     }
     let request = match db::request_for_user(&state.pool, &job.request_id, &device.user_id).await {
         Ok(request) => request,
-        Err(crate::error::ApiError::NotFound) => return Ok(None),
+        Err(crate::error::ApiError::NotFound) => return Ok(Err("card deleted")),
         Err(error) => return Err(error),
     };
-    if !device
-        .notification_preferences
-        .allows_alert(&request.channel_id, chrono::Utc::now())
-    {
-        return Ok(None);
+    let now = chrono::Utc::now();
+    let preferences = &device.notification_preferences;
+    if !preferences.allows_alert(&request.channel_id, now) {
+        return Ok(Err(
+            if preferences.muted_channels.contains(&request.channel_id) {
+                "channel muted on this device"
+            } else {
+                "alerts snoozed on this device"
+            },
+        ));
     }
-    if request.status != RequestStatus::Pending
-        || request
-            .expires_at
-            .is_some_and(|expiry| expiry <= chrono::Utc::now())
-    {
-        return Ok(None);
+    if request.status != RequestStatus::Pending {
+        return Ok(Err("already answered"));
     }
-    Ok(Some((device, request)))
+    if request.expires_at.is_some_and(|expiry| expiry <= now) {
+        return Ok(Err("deadline passed"));
+    }
+    Ok(Ok((device, request)))
 }
 
 #[cfg(test)]
@@ -227,7 +225,7 @@ mod tests {
         audit::AuditLogger,
         config::Config,
         models::{DecisionRequest, Device},
-        push::{notification_delivery_for_route, PushProvider, PushRegistry},
+        push::{Push, PushProvider},
     };
     use async_trait::async_trait;
     use serde_json::json;
@@ -262,11 +260,8 @@ mod tests {
 
     #[async_trait]
     impl PushProvider for TestProvider {
-        fn id(&self) -> &str {
-            "test"
-        }
-        fn native_app_id(&self) -> Option<&str> {
-            Some("test.bundle")
+        fn bundle_id(&self) -> &str {
+            "test.bundle"
         }
         async fn push_request(&self, _: &Device, _: &DecisionRequest) -> anyhow::Result<()> {
             let call = self.calls.fetch_add(1, Ordering::SeqCst);
@@ -301,22 +296,18 @@ mod tests {
         let audit = AuditLogger::new(config.data_dir.clone()).await.unwrap();
         let state = AppState {
             config: Arc::new(config),
-            request_writer: Default::default(),
             pool,
             audit,
             sync: crate::sync::sender(),
-            push: PushRegistry::new(vec![provider]),
-            notification_delivery: notification_delivery_for_route(None),
-            push_route: None,
-            http: reqwest::Client::new(),
-            publisher_health: Default::default(),
+            push: Push::new(provider),
+            challenges: Default::default(),
         };
         (dir, state)
     }
 
     async fn queued_request(state: &AppState, devices: usize) -> String {
         for index in 0..devices {
-            sqlx::query("INSERT INTO devices(id,user_id,name,platform,native_app_id,token_hash,push_provider,push_token,signing_key_algorithm,last_seen_at,created_at) VALUES(?,'owner','Phone','ios','test.bundle',?,'test','old-token',?,?,?)")
+            sqlx::query("INSERT INTO devices(id,user_id,name,platform,native_app_id,token_hash,push_provider,push_token,signing_key_algorithm,last_seen_at,created_at) VALUES(?,'owner','Phone','ios','test.bundle',?,'apple_apns','old-token',?,?,?)")
                 .bind(format!("device-{index}")).bind(format!("hash-{index}")).bind(crate::signing::DEFAULT_ALGORITHM).bind(db::now_string()).bind(db::now_string()).execute(&state.pool).await.unwrap();
         }
         let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();

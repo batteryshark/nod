@@ -70,9 +70,20 @@ pub async fn create_channel(
     .bind(&req.id)
     .bind(req.name.trim())
     .bind(normalized_emoji(&req.emoji))
-    .bind(now)
+    .bind(&now)
     .execute(pool)
     .await?;
+    // A channel nobody belongs to accepts cards that reach no one.
+    if let Some(owner) = super::owner(pool).await? {
+        sqlx::query(
+            "INSERT OR IGNORE INTO user_channel_subscriptions (user_id, channel_id, subscribed, updated_at) VALUES (?, ?, 1, ?)",
+        )
+        .bind(owner.id)
+        .bind(&req.id)
+        .bind(&now)
+        .execute(pool)
+        .await?;
+    }
 
     get_channel(pool, &req.id).await
 }
@@ -99,9 +110,31 @@ fn normalized_emoji(value: &str) -> String {
     }
 }
 
-pub async fn delete_channel(pool: &SqlitePool, channel_id: &str) -> Result<(), ApiError> {
+/// Its senders move to `move_senders_to`, or are removed when that is None.
+pub async fn delete_channel(
+    pool: &SqlitePool,
+    channel_id: &str,
+    move_senders_to: Option<&str>,
+) -> Result<(), ApiError> {
     validate_id(channel_id, "channel id")?;
-    let mut tx = pool.begin().await?;
+    if let Some(target) = move_senders_to {
+        if target == channel_id {
+            return Err(ApiError::BadRequest(
+                "senders cannot move to the channel being deleted".to_string(),
+            ));
+        }
+        get_channel(pool, target).await?;
+    }
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    sqlx::query(
+        "UPDATE issuer_tokens SET channel_id = COALESCE(?1, channel_id), revoked_at = CASE WHEN ?1 IS NULL THEN ?2 END
+         WHERE channel_id = ?3 AND revoked_at IS NULL",
+    )
+    .bind(move_senders_to)
+    .bind(now_string())
+    .bind(channel_id)
+    .execute(&mut *tx)
+    .await?;
 
     sqlx::query(
         r#"

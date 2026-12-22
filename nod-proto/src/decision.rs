@@ -7,12 +7,10 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use typeshare::typeshare;
 
 use crate::{request::OptionKind, DECISION_SIGNING_ALGORITHM};
 
 /// The signature a client submits when resolving a request.
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecisionSignature {
     #[serde(
@@ -33,7 +31,6 @@ pub struct DecisionSignature {
 /// The signature record the server stores and republishes on a decision. Adds
 /// the server's verification verdict (`verified`) and the canonical
 /// `signing_payload` it reconstructed during verification.
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecisionSignatureRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -54,7 +51,6 @@ pub struct DecisionSignatureRecord {
 /// A recorded decision on a request. Carries the optional signature record so
 /// clients can display and independently verify it (the previous client model
 /// silently dropped it).
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Decision {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -69,14 +65,13 @@ pub struct Decision {
     pub actor_user_id: Option<String>,
     #[serde(default)]
     pub actor_device_id: Option<String>,
-    #[serde(default)]
+    /// Always there on an approval; other answers may come without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<DecisionSignatureRecord>,
-    #[typeshare(serialized_as = "String")]
     pub resolved_at: DateTime<Utc>,
 }
 
 /// One user's decision under per-user resolution.
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserDecision {
     pub user_id: String,

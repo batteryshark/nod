@@ -10,7 +10,7 @@ use crate::{
     error::ApiError,
     models::{
         CreateEnrollmentCodeRequest, DeviceSigningKeyRequest, EnrollDeviceRequest,
-        EnrollDeviceResponse, EnrollmentCodeResponse, NotificationDelivery,
+        EnrollDeviceResponse, EnrollmentCodeResponse, EnrollmentQr, NotificationDelivery,
     },
     signing,
 };
@@ -20,11 +20,16 @@ const MAX_NATIVE_APP_ID_LEN: usize = 255;
 pub async fn create_enrollment_code(
     pool: &SqlitePool,
     user_id: &str,
-    req: CreateEnrollmentCodeRequest,
+    req: &CreateEnrollmentCodeRequest,
+    public_url: Option<&str>,
 ) -> Result<EnrollmentCodeResponse, ApiError> {
     validate_id(user_id, "user id")?;
     get_user(pool, user_id).await?;
     let code = generate_enrollment_code();
+    let link = public_url
+        .or(req.server_url.as_deref())
+        .map(|server| pairing_link(server, &code))
+        .transpose()?;
     let expires_at =
         Utc::now() + Duration::seconds(req.expires_in_seconds.unwrap_or(600).clamp(30, 3600));
     sqlx::query(
@@ -39,7 +44,38 @@ pub async fn create_enrollment_code(
     .bind(now_string())
     .execute(pool)
     .await?;
-    Ok(EnrollmentCodeResponse { code, expires_at })
+    Ok(EnrollmentCodeResponse {
+        code,
+        expires_at,
+        qr: link.as_deref().map(qr).transpose()?,
+        link,
+    })
+}
+
+fn pairing_link(server: &str, code: &str) -> Result<String, ApiError> {
+    let invalid = || ApiError::BadRequest("server_url must be an http or https address".into());
+    let server = url::Url::parse(server).map_err(|_| invalid())?;
+    if !matches!(server.scheme(), "http" | "https") {
+        return Err(invalid());
+    }
+    let server = server.as_str().trim_end_matches('/');
+    url::Url::parse_with_params("nod://enroll", [("server", server), ("code", code)])
+        .map(String::from)
+        .map_err(|error| ApiError::Internal(error.to_string()))
+}
+
+fn qr(link: &str) -> Result<EnrollmentQr, ApiError> {
+    let code = qrcode::QrCode::new(link)
+        .map_err(|_| ApiError::BadRequest("server_url is too long".to_string()))?;
+    let size = code.width();
+    let path = code
+        .into_colors()
+        .iter()
+        .enumerate()
+        .filter(|(_, color)| **color == qrcode::Color::Dark)
+        .map(|(index, _)| format!("M{} {}h1v1h-1z", index % size, index / size))
+        .collect();
+    Ok(EnrollmentQr { size, path })
 }
 
 pub async fn enroll_device(

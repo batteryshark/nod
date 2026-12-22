@@ -1,8 +1,10 @@
 use std::time::Duration;
 
 use axum::{
-    extract::{Path, Query, State},
+    body::Bytes,
+    extract::{rejection::JsonRejection, Path, Query, State},
     http::HeaderMap,
+    response::{IntoResponse, Response},
     Json,
 };
 use chrono::{DateTime, Utc};
@@ -28,8 +30,6 @@ use crate::{
 pub(super) struct CreateRequestRequest {
     #[serde(default, deserialize_with = "nod_proto::answer::deserialize_present")]
     answer_field: Option<nod_proto::AnswerField>,
-    #[serde(default)]
-    origin: Option<db::lifecycle::Origin>,
     #[serde(default = "default_channel")]
     channel_id: String,
     #[serde(default)]
@@ -116,32 +116,87 @@ impl From<CreateRequestRequest> for CreateDecisionRequest {
     }
 }
 
+/// A refused card is recorded before the sender hears about it, so the owner can
+/// see what a failing script could not say.
 pub(super) async fn create_request(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(req): Json<CreateRequestRequest>,
-) -> Result<Json<CreateRequestResponse>, ApiError> {
-    let channel_id = req.channel_id.clone();
-    let principal = auth::authenticate(&headers, &state.pool, state.config.admin_token()).await?;
-    auth::require_request_write(&principal, &channel_id)?;
+    body: Bytes,
+) -> Response {
+    let refusal = match create_from_sender(&state, &headers, &body).await {
+        Ok(created) => return Json(created).into_response(),
+        Err(refusal) => refusal,
+    };
+    let (status, message) = match &refusal {
+        Refusal::Api(error) => (error.status(), error.to_string()),
+        Refusal::Json(rejection) => (rejection.status(), rejection.body_text()),
+    };
+    if status.is_client_error() {
+        let card: Value = serde_json::from_slice(&body).unwrap_or_default();
+        let refused = db::RefusedCard {
+            token: auth::bearer_token(&headers).ok(),
+            title: card["title"].as_str(),
+            channel_id: card["channel_id"].as_str().or(Some("default")),
+            status: status.as_u16(),
+            message: &message,
+        };
+        if let Err(error) = db::record_refused_card(&state.pool, refused).await {
+            tracing::error!(%error, "failed to record a refused card");
+        }
+    }
+    match refusal {
+        Refusal::Api(error) => error.into_response(),
+        Refusal::Json(rejection) => rejection.into_response(),
+    }
+}
+
+enum Refusal {
+    Api(ApiError),
+    Json(JsonRejection),
+}
+
+impl From<ApiError> for Refusal {
+    fn from(error: ApiError) -> Self {
+        Self::Api(error)
+    }
+}
+
+impl From<JsonRejection> for Refusal {
+    fn from(rejection: JsonRejection) -> Self {
+        Self::Json(rejection)
+    }
+}
+
+async fn create_from_sender(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<CreateRequestResponse, Refusal> {
+    let principal = auth::authenticate(headers, &state.pool, state.config.admin_token()).await?;
+    let Json(mut req) = Json::<CreateRequestRequest>::from_bytes(body)?;
     let created_by_issuer_token_id = match &principal {
-        auth::Principal::Issuer(token) => Some(token.id.as_str()),
+        auth::Principal::Issuer(token) => {
+            // The token decides the channel, whatever the card names. A sender
+            // can be moved, or its channel deleted, without touching its script.
+            if let Some(channel_id) = &token.channel_id {
+                req.channel_id = channel_id.clone();
+            }
+            Some(token.id.as_str())
+        }
         _ => None,
     };
+    auth::require_request_write(&principal, &req.channel_id)?;
     let idempotency_key = req.idempotency_key.clone();
-    let origin = req.origin.clone();
     let response = services::requests::create(
-        &state,
+        state,
         req.into(),
         db::CreateRequestMetadata {
-            advisor_notes: &state.config.advisor_notes,
-            origin: origin.as_ref(),
             created_by_issuer_token_id,
             idempotency_key: idempotency_key.as_deref(),
         },
     )
     .await?;
-    Ok(Json(CreateRequestResponse::from_created_request(&response)))
+    Ok(CreateRequestResponse::from_created_request(&response))
 }
 
 pub(super) async fn list_requests(
@@ -189,12 +244,16 @@ pub(super) async fn cancel_request(
 ) -> Result<Json<RequestResponse>, ApiError> {
     let principal = auth::authenticate(&headers, &state.pool, state.config.admin_token()).await?;
     let request = db::get_request(&state.pool, &request_id).await?;
-    auth::require_request_cancel(&principal, &request.channel_id)?;
     if let auth::Principal::Issuer(token) = &principal {
         let creator = db::request_created_by_issuer_token_id(&state.pool, &request_id).await?;
         if creator.as_deref() != Some(token.id.as_str()) {
             return Err(ApiError::Forbidden);
         }
+        if token.channel_id.is_none() {
+            auth::require_request_cancel(&principal, &request.channel_id)?;
+        }
+    } else {
+        auth::require_request_cancel(&principal, &request.channel_id)?;
     }
     let request = services::requests::cancel(&state, &request_id).await?;
     Ok(Json(RequestResponse::from_request(&request)))
@@ -228,7 +287,7 @@ pub(super) async fn wait_for_request_decision(
             Some(device.user_id.clone())
         }
         _ => {
-            auth::require_request_read(&principal, &initial_request.channel_id)?;
+            services::requests::require_read(&state, &principal, &initial_request).await?;
             None
         }
     };

@@ -66,7 +66,7 @@ the configured Docker volume.
    and `owner` user are seeded.
 4. Mint an enrollment code for the user.
 5. Open a Nod client, point it at the server URL, and enter the code.
-6. Create an issuer token for the automation.
+6. Add a sender for the automation and copy its token.
 
 Admin API equivalents:
 
@@ -74,7 +74,7 @@ Admin API equivalents:
 curl -sS -X POST "$NOD_BASE_URL/api/v1/admin/issuer-tokens" \
   -H "Authorization: Bearer $NOD_ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"name":"agents","scopes":["requests:write","requests:read"]}'
+  -d '{"name":"agents","channel_id":"default"}'
 ```
 
 ```bash
@@ -93,13 +93,9 @@ curl -sS -X POST "$NOD_BASE_URL/api/v1/admin/channels" \
   -d '{"id":"deploys","name":"Deploys"}'
 ```
 
-Issuer scopes can be broad or channel-specific:
-
-- `requests:write`, `requests:read`, `requests:cancel`
-- `requests:write:deploys`, `requests:read:deploys`,
-  `requests:cancel:deploys`
-
-Issuer tokens can only cancel their own pending requests and need cancel scope.
+An issuer token belongs to one channel, and its cards land there whatever
+`channel_id` they name. It can read that channel and cancel its own pending
+requests.
 
 ## Send The First Request
 
@@ -147,13 +143,6 @@ Everything except iOS background push can work without APNs if clients are
 connected over WebSocket sync. iOS background and lock-screen notifications
 need APNs configured with Apple Developer credentials.
 
-There are two APNs routes:
-
-- Direct APNs from the server with local Apple credentials.
-- Standalone APNs relay over mTLS, keeping Apple credentials outside the main
-  server process.
-
-TestFlight, App Store, and Apple Developer Enterprise builds use Apple's
-production App Attest environment. Do not describe APNs as providing private
-content by itself. Use redacted request notifications for lock-screen safety.
+Set the `NOD_APNS_DIRECT_*` values for the team that signed the app. Do not
+describe APNs as providing private content by itself. Use redacted request notifications for lock-screen safety.
 

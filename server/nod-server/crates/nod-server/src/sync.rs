@@ -109,7 +109,7 @@ mod tests {
             options: Vec::new(),
             private_recipients: false,
             signing: None,
-            risk_advice: None,
+            card: None,
         };
 
         let envelope = request_payload(&request);

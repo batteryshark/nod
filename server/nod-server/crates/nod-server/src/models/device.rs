@@ -1,9 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::{
-    default_signature_algorithm, Channel, DeviceAttestationSummary, NotificationDelivery, User,
-};
+use super::{default_signature_algorithm, Channel, NotificationDelivery, User};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -77,7 +75,6 @@ pub struct AdminDevice {
     pub signing_public_key: Option<String>,
     pub notification_sound: String,
     pub notification_preferences: nod_proto::DeviceNotificationPreferences,
-    pub attestation: Option<DeviceAttestationSummary>,
     pub last_seen_at: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
     pub subscriptions: Vec<Channel>,
@@ -97,7 +94,6 @@ pub struct UserDevice {
     pub signing_public_key: Option<String>,
     pub notification_sound: String,
     pub notification_preferences: nod_proto::DeviceNotificationPreferences,
-    pub attestation: Option<DeviceAttestationSummary>,
     pub last_seen_at: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
     pub is_current: bool,
@@ -116,8 +112,6 @@ pub struct EnrollDeviceRequest {
     pub push_token: Option<String>,
     #[serde(default)]
     pub signing_key: Option<DeviceSigningKeyRequest>,
-    #[serde(default)]
-    pub attestation: Option<DeviceAttestationRequest>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -126,13 +120,6 @@ pub struct DeviceSigningKeyRequest {
     #[serde(default = "default_signature_algorithm")]
     pub algorithm: String,
     pub public_key: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct DeviceAttestationRequest {
-    pub provider: String,
-    pub key_id: String,
-    pub attestation_object: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

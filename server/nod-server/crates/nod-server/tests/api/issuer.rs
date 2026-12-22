@@ -1,51 +1,20 @@
 use super::support::*;
 
 #[tokio::test]
-async fn guest_view_advice_uses_only_the_same_issuers_requests_on_the_same_machine() {
-    let app = TestApp::new().await;
-    let a = app.issuer_token().await;
-    let b = app.issuer_token().await;
-    let admin = "admin-test-token";
-    for (caller, machine, scope, level) in [
-        (a.as_str(), "machine-one", "control", "medium"),
-        (b.as_str(), "machine-one", "view", "low"),
-        (&a, "machine-two", "view", "low"),
-        (admin, "machine-one", "control", "medium"),
-        (admin, "machine-one", "view", "low"),
-        (&a, "machine-one", "view", "medium"),
-    ] {
-        let card = json!({
-            "title": "Guest access",
-            "fields": [
-                {"label":"Machine", "value":machine},
-                {"label":"Target", "value":"guest"},
-                {"label":"Capabilities", "value":scope}
-            ]
-        });
-        let (status, created) = app
-            .request(Method::POST, "/api/v1/requests", Some(caller), Some(card))
-            .await;
-        assert_eq!(status, StatusCode::OK, "{created}");
-        assert_eq!(created["request"]["risk_advice"]["level"], level);
-        assert_eq!(created["request"]["status"], "pending");
-    }
-}
-
-#[tokio::test]
 async fn issuer_token_can_cancel_own_pending_request() {
     let app = TestApp::new().await;
     let owner_token = app
-        .issuer_token_with_scopes([
+        .old_token_with_scopes([
             "requests:write:default",
             "requests:read:default",
             "requests:cancel:default",
         ])
         .await;
     let read_write_token = app
-        .issuer_token_with_scopes(["requests:write:default", "requests:read:default"])
+        .old_token_with_scopes(["requests:write:default", "requests:read:default"])
         .await;
     let other_cancel_token = app
-        .issuer_token_with_scopes(["requests:read:default", "requests:cancel:default"])
+        .old_token_with_scopes(["requests:read:default", "requests:cancel:default"])
         .await;
 
     let payload = json!({
@@ -167,7 +136,7 @@ async fn admin_can_cancel_any_pending_request() {
 async fn issuer_token_can_be_scoped_to_one_channel() {
     let app = TestApp::new().await;
     let scoped_token = app
-        .issuer_token_with_scopes([
+        .old_token_with_scopes([
             "requests:write:deploy-notifier",
             "requests:read:deploy-notifier",
         ])

@@ -94,55 +94,17 @@ impl TestApp {
         assert_eq!(status, StatusCode::OK, "{view}");
         let request: nod_proto::Request =
             serde_json::from_value(view["request"].clone()).expect("device request view");
-        let option_kind = request
-            .options
-            .iter()
-            .find(|option| option.id == option_id)
-            .map(|option| option.kind.clone())
-            .unwrap_or(nod_proto::OptionKind::Dismiss);
-        let request_digest = request
-            .request_digest
-            .clone()
-            .or_else(|| request.signing.as_ref().map(|s| s.request_digest.clone()))
-            .expect("request digest in device view");
         let text = extra
             .get("text")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|text| !text.is_empty());
-        let nonce = format!(
-            "test-nonce-{}",
-            NONCE_COUNTER.fetch_add(1, Ordering::Relaxed)
-        );
-        let signed_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let payload = nod_proto::decision_signing_payload(nod_proto::DecisionSigningInput {
-            request_id,
-            request_digest: &request_digest,
-            option_id,
-            option_kind: &option_kind,
-            user_id: &signer.user_id,
-            device_id: &signer.device_id,
-            key_id: &signer.key_id,
-            nonce: &nonce,
-            signed_at: &signed_at,
-            text,
-        });
-        let signature = nod_proto::sign_payload(&signer.private_key, payload.as_bytes()).unwrap();
+        let signature = sign_card(&signer, &request, option_id, text);
         let mut body = match extra {
             Value::Object(map) => map,
             _ => serde_json::Map::new(),
         };
-        body.insert(
-            "signature".to_string(),
-            json!({
-                "key_id": signer.key_id,
-                "algorithm": "p256_mldsa65_v1",
-                "nonce": nonce,
-                "signed_at": signed_at,
-                "request_digest": request_digest,
-                "signature": signature
-            }),
-        );
+        body.insert("signature".to_string(), signature);
         self.request(
             Method::POST,
             &format!("/api/v1/requests/{request_id}/options/{option_id}"),
@@ -204,7 +166,9 @@ impl TestApp {
         let value = if body.is_empty() {
             Value::Null
         } else {
-            serde_json::from_slice(&body).unwrap()
+            // Axum answers a malformed body with plain text.
+            serde_json::from_slice(&body)
+                .unwrap_or_else(|_| Value::String(String::from_utf8(body.to_vec()).unwrap()))
         };
         (status, headers, value)
     }
@@ -300,32 +264,88 @@ impl TestApp {
     }
 
     pub(crate) async fn issuer_token(&self) -> String {
-        self.issuer_token_with_scopes(["requests:write", "requests:read"])
-            .await
+        self.issuer_token_for("default").await
     }
 
-    pub(crate) async fn issuer_token_with_scopes<const N: usize>(
-        &self,
-        scopes: [&str; N],
-    ) -> String {
+    pub(crate) async fn issuer_token_for(&self, channel_id: &str) -> String {
         let (status, value) = self
             .request(
                 Method::POST,
                 "/api/v1/admin/issuer-tokens",
                 Some("admin-test-token"),
-                Some(json!({
-                    "name": "tests",
-                    "scopes": scopes.to_vec()
-                })),
+                Some(json!({ "name": "tests", "channel_id": channel_id })),
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{value}");
         value["token"].as_str().unwrap().to_string()
     }
+
+    /// A token from before tokens belonged to one channel.
+    pub(crate) async fn old_token_with_scopes<const N: usize>(&self, scopes: [&str; N]) -> String {
+        let token = format!("old-{}", NONCE_COUNTER.fetch_add(1, Ordering::Relaxed));
+        sqlx::query("INSERT INTO issuer_tokens(id,name,token_hash,scopes_json,created_at) VALUES(?,'old',?,?,'2026-01-01T00:00:00.000Z')")
+            .bind(&token)
+            .bind(hex::encode(Sha256::digest(token.as_bytes())))
+            .bind(serde_json::to_string(&scopes.to_vec()).unwrap())
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        token
+    }
+
+    pub(crate) async fn admin(&self, method: Method, path: &str, body: Option<Value>) -> Value {
+        let uri = format!("/api/v1/admin{path}");
+        let (status, value) = self
+            .request(method, &uri, Some("admin-test-token"), body)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {value}");
+        value
+    }
 }
 
 /// Build the sync WebSocket upgrade request the way clients must: the device
 /// token rides in `Authorization: Bearer`, never in the URL.
+/// Answer as a device does: sign the text of the card it received.
+pub(crate) fn sign_card(
+    signer: &TestSigner,
+    request: &nod_proto::Request,
+    option_id: &str,
+    text: Option<&str>,
+) -> Value {
+    let card = request.card.as_deref().expect("card text in device view");
+    let request_digest = nod_proto::card_digest(card);
+    let option_kind = request
+        .options
+        .iter()
+        .find(|option| option.id == option_id)
+        .map_or(nod_proto::OptionKind::Dismiss, |option| option.kind.clone());
+    let nonce = format!(
+        "test-nonce-{}",
+        NONCE_COUNTER.fetch_add(1, Ordering::Relaxed)
+    );
+    let signed_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let payload = nod_proto::decision_signing_payload(nod_proto::DecisionSigningInput {
+        request_id: &request.id,
+        request_digest: &request_digest,
+        option_id,
+        option_kind: &option_kind,
+        user_id: &signer.user_id,
+        device_id: &signer.device_id,
+        key_id: &signer.key_id,
+        nonce: &nonce,
+        signed_at: &signed_at,
+        text,
+    });
+    json!({
+        "key_id": signer.key_id,
+        "algorithm": "p256_mldsa65_v1",
+        "nonce": nonce,
+        "signed_at": signed_at,
+        "request_digest": request_digest,
+        "signature": nod_proto::sign_payload(&signer.private_key, payload.as_bytes()).unwrap(),
+    })
+}
+
 pub(crate) fn sync_upgrade_request(
     ws_url: &str,
     device_token: &str,

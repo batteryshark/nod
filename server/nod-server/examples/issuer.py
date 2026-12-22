@@ -36,7 +36,6 @@ def parse_args():
     parser.add_argument("body", nargs="?", help="request body; stdin is used when omitted")
     parser.add_argument("--url", default=first_env("NOD_URL", "NOD_BASE_URL"))
     parser.add_argument("--token", default=first_env("NOD_ISSUER_TOKEN", "NOD_TOKEN"))
-    parser.add_argument("--channel", default=first_env("NOD_CHANNEL_ID") or "default")
     parser.add_argument("--summary", default="")
     parser.add_argument("--redact-apns", action="store_true", help="send generic APNs alert text")
     parser.add_argument("--apns-title", default="", help="custom APNs alert title")
@@ -53,7 +52,7 @@ def parse_args():
 
 
 def build_payload(args, body):
-    payload = {"channel_id": args.channel, "title": args.title}
+    payload = { "title": args.title}
     if args.summary:
         payload["summary"] = args.summary
     if body:

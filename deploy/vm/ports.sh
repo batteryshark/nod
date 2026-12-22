@@ -3,6 +3,7 @@
 #
 #   from CALLERS_FROM (tailnet: machines that send cards, phones and desktops running a Nod app):
 #        443  -> Caddy, TLS with the tailnet certificate -> Nod on 127.0.0.1:8767, admin paths refused
+#                (/admin itself points a browser to 8444, which only ADMIN_FROM can open)
 #   from ADMIN_FROM (one admin machine):
 #        22   -> sshd, key only
 #        8444 -> Caddy, TLS -> Nod, admin panel included
@@ -62,6 +63,8 @@ apply_ports() {
 }
 
 (nod) {
+	@page path /admin /admin/
+	redir @page https://$NOD_NAME:$ADMIN_PUBLIC_PORT/admin
 	@admin path /admin /admin/* /api/v1/admin /api/v1/admin/*
 	respond @admin 404
 	reverse_proxy 127.0.0.1:$NOD_PORT

@@ -1,218 +1,152 @@
 <p align="center">
-  <img src="assets/nod-banner.jpg" width="100%" alt="Nod — Agentic Approvals">
+  <img src="assets/nod-banner.jpg" width="100%" alt="Nod: agentic approvals">
 </p>
 
 # Nod
 
-Nod is a self-hosted approval layer for personal agents, automations, and
-services. When software needs an external decision, from a person or an
-agentic evaluator in the loop, it can create a Nod request, fan it out to the
-right recipients and devices, wait for an answer, and receive a durable
-decision record.
+**Your agents ask. You answer from your phone or your Mac. The answer comes back signed.**
 
-The goal is to make "route this through a decision-maker before doing it" a
-first-class protocol rather than a pile of one-off push notifications, chat
-messages, and scripts.
+Nod is a self-hosted approval service for personal agents, automations and scripts. When something needs a
+decision, it sends a card. The card reaches your devices, you pick an answer, and the program that asked can check,
+without trusting the server, that you really gave it.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screens/hero-dark.png">
+    <img src="assets/screens/hero-light.png" width="100%" alt="Nod on a Mac and an iPhone. The Mac shows channels, a list of cards and an open approval with a chart. The iPhone shows the same list.">
+  </picture>
+</p>
+
+## What a card can do
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screens/cards-dark.png">
+    <img src="assets/screens/cards-light.png" width="100%" alt="Three iPhone screens: an approval with a picture and a command, the same card's other answers, and a question with a recommended choice.">
+  </picture>
+</p>
+
+- **Show the whole story.** Markdown with pictures, tables, checklists, commands with a Copy button, facts and links.
+- **Offer real answers.** Approve and Reject, or any choices you like, each with a description, a "Recommended" mark, or
+  room to type a reply.
+- **Just say something.** A card with no choices is an alert. Opening it clears it on every device.
+- **Expire.** A card can carry a deadline, and a retry never sends it twice.
+
+## Why not a chat message?
+
+A chat message can't tell your script who answered, whether they saw the version you sent, or whether the answer came
+too late. A Nod card has a fixed text, a fixed list of answers, a deadline and one recorded result.
+
+- **Only you can approve.** Approving takes Face ID, Touch ID or your device's password, enforced by the Secure Enclave.
+  An agent that can click on your screen can't approve its own request. Rejecting, clearing and ordinary choices never ask.
+- **What you saw is what you signed.** The server writes each card once, as text. Your device shows that text and signs
+  exactly that text.
+- **Check it yourself.** `nod-verify` checks a signed approval offline, against keys you pinned. A dishonest server can't
+  forge one. Each approval carries two signatures, P-256 and the post-quantum ML-DSA-65, and both must hold.
+- **A channel per thing.** Every sender's token belongs to one channel, so a script can't post anywhere else, and you can
+  mute one on one device.
 
 ## Quickstart
 
-The server is one self-contained binary — it runs on a laptop. Grab it from
-the [latest release](https://github.com/batteryshark/nod/releases/latest):
+The server is one program and one SQLite file. Get it from the
+[latest release](https://github.com/batteryshark/nod/releases/latest):
 
 ```bash
 tar -xzf nod-server-*.tar.gz
 umask 077
 mkdir -p nod-data
-if [ ! -s nod-data/admin-token ]; then
-  openssl rand -hex 24 > nod-data/admin-token
-fi
-printf 'Admin token (save in your password manager): '
+[ -s nod-data/admin-token ] || openssl rand -hex 24 > nod-data/admin-token
 cat nod-data/admin-token
-export NOD_ADMIN_TOKEN="$(cat nod-data/admin-token)"
-./nod-server
+NOD_ADMIN_TOKEN="$(cat nod-data/admin-token)" ./nod-server
 ```
 
-Open `http://localhost:8767/admin`, log in with the token, mint an enrollment
-code, and connect a client. The token remains in `nod-data/admin-token` for
-later logins; keep that file private. On a phone, `localhost` means the phone:
-use the server computer's reachable address instead. Full per-OS instructions (including Windows,
-Docker, run-at-login, and remote access over Tailscale) are in
-[docs/deploy.md](docs/deploy.md).
+Open `http://localhost:8767/admin` and sign in with that token. Then:
 
-## Clients
-
-| Client | Platforms | Install |
-| --- | --- | --- |
-| Native app (`client/nod-apple`) | macOS | Notarized DMG on the release page |
-| Native app (`client/nod-apple`) | iPhone / iPad | TestFlight |
-| Desktop app (`client/nod-desktop`) | Windows | Zipped `Nod.exe` on the release page — put it anywhere (unsigned; see SmartScreen note in [docs/deploy.md](docs/deploy.md)) |
-| Terminal UI (`client/nod-tui`) | macOS / Linux / Windows | Binary on the release page |
-
-Every client enrolls the same way: server URL + enrollment code. Decisions are
-signed on-device with two keys, P-256 and ML-DSA-65 — both in the Secure
-Enclave on Apple hardware, software keys elsewhere.
-
-| macOS | Windows | Terminal |
-| --- | --- | --- |
-| ![Nod on macOS: handled requests for a channel](assets/macos-desktop.png) | ![Nod on Windows: pending approval with notes](assets/windows-desktop.png) | ![Nod TUI: servers, channels, and request detail](assets/tui-desktop.png) |
-
-## Why Not Just Use Chat?
-
-Messaging services are built for conversation. Nod is built for decisions.
-
-In chat, an approval is usually an unstructured message in a busy room. It is
-hard to know who was eligible to answer, which device received the prompt,
-whether the answer matched the exact request snapshot, whether someone replied
-after a timeout or cancellation, and how an automation should consume the
-result.
-
-Nod makes those ideas explicit:
-
-- channels define scopes that users can subscribe to without turning every
-  request into a noisy chat thread
-- requests carry structured context and action options instead of relying on
-  free-form replies
-- shared requests can be resolved by the first eligible user who approves,
-  rejects, or dismisses
-- per-user requests collect each recipient's own decision so issuers can apply
-  quorum, consensus, or audit policies on top
-- decisions can include signed text reasons and machine-readable option ids
-- every result is available over read/wait APIs and durable audit records
-
-## What It Does
-
-- Agents and services create decision requests with issuer tokens.
-- Admins manage users, channels, issuer tokens, and short-lived enrollment codes.
-- Clients enroll devices against a server, and the same client can be connected
-  to multiple Nod servers.
-- A request can target one user, several users, or every subscribed user for a
-  channel.
-- Each enrolled device for those users is notified over WebSocket/local
-  notifications or full Apple Push Notification service delivery through the
-  APNs relay.
-- Users can approve, reject, dismiss, open, or choose custom actions. Approval
-  and rejection options can offer a text field for optional notes returned to the
-  issuer.
-- Issuers can read decisions, wait for a result, cancel pending requests, set
-  timeouts, dedupe retried creates, and optionally receive callback wake-ups.
-
-## Request Model
-
-Nod requests are structured cards, not just strings. A request can include:
-
-- title, summary, and Markdown body
-- structured fields for values like environment, amount, risk, or owner
-- links to runbooks, dashboards, diffs, tickets, or logs
-- optional image URL for screenshots or other context
-- notification privacy, dedupe key, expiry, and optional callback wake-up URL
-- shared resolution, where one decision resolves the request for everyone
-- per-user resolution, where each recipient makes their own decision
-- options such as `approve`, `approve_with_text`, `reject`,
-  `reject_with_text`, `dismiss`, `open`, and `custom`
-
-Example:
-
-```json
-{
-  "channel_id": "deployments",
-  "recipients": ["owner", "platform"],
-  "decision_resolution": "shared",
-  "title": "Approve production deploy",
-  "summary": "api-gateway v42 is ready for production",
-  "body_markdown": "**Change:** roll forward api-gateway to v42.\n\nCanary is green and error budget impact is low.",
-  "fields": [
-    { "label": "Service", "value": "api-gateway" },
-    { "label": "Environment", "value": "production" },
-    { "label": "Risk", "value": "medium", "style": "warning" }
-  ],
-  "links": [
-    { "label": "Diff", "url": "https://example.com/diff/42" },
-    { "label": "Runbook", "url": "https://example.com/runbooks/deploy" }
-  ],
-  "image_url": "https://example.com/screenshots/canary.png",
-  "dedupe_key": "deploy:api-gateway:42",
-  "expires_at": "2027-01-01T00:10:00Z",
-  "options": [
-    { "id": "approve", "label": "Approve", "kind": "approve" },
-    {
-      "id": "approve_notes",
-      "label": "Approve with notes",
-      "kind": "approve_with_text",
-      "text_placeholder": "Reason or constraint"
-    },
-    {
-      "id": "reject_reason",
-      "label": "Reject with reason",
-      "kind": "reject_with_text",
-      "destructive": true
-    }
-  ]
-}
-```
-
-Requests with no explicit options still support a lightweight `dismiss` flow,
-which is useful for notification-style prompts where the issuer only needs to
-know that the user saw and cleared the item.
-
-## Security And Delivery
-
-Nod is designed for private, self-hosted deployments. The main server stores
-request state, device records, signed decisions, and append-only audit logs.
-Every device registers a signing key at enrollment (enrollment without one is
-refused): a P-256 key and an ML-DSA-65 key, whose signatures must both verify.
-Every decision it submits is signed over the digest of the
-request the user reviewed, with nonce reuse rejected per device key. Approvals
-are given only inside the app: notifications open the request, they never
-answer it.
-
-The issuer read and wait APIs are the authoritative way to consume decisions.
-If a request sets `callback_url`, Nod sends an unsigned, best-effort POST after
-a decision is recorded. Treat that callback as a wake-up hint only: receivers
-must authenticate their own route and read or wait for the decision before
-acting on an approval. To act without trusting the server, verify the receipt
-offline with `nod-verify` against device public keys pinned from the admin
-device list (see [docs/deploy.md](docs/deploy.md#verifying-a-decision)).
-
-Apple push can use a separate mTLS APNs relay to keep provider credentials out
-of the main server, or the embedded relay for a single-process deployment.
-Both support background and lock-screen notifications. Without a configured
-relay, clients can still use WebSocket sync and local notifications while they
-are connected.
-
-## Monorepo Layout
-
-- `server/nod-server`: self-hosted Rust decision server, admin panel, sync API,
-  audit log, and optional remote-push integration.
-- `server/nod-apns-relay`: standalone mTLS APNs relay that keeps Apple push
-  credentials outside the main server.
-- `client/nod-apple`: native SwiftUI macOS and iOS clients.
-- `client/nod-client-core`: Rust client runtime shared by desktop, TUI, and
-  Apple clients (Apple calls through `nod-client-ffi`).
-- `client/nod-desktop`: Tauri + React desktop client for Windows and Linux.
-- `client/nod-tui`: Ratatui terminal client for headless workflows.
-
-The [architecture guide](docs/architecture.md) maps ownership and the runtime
-flows. Client READMEs and [deployment guide](docs/deploy.md) cover platform setup.
-
-## Development
-
-One Cargo workspace covers the server, relay, and every Rust client:
+1. Choose **Add device** and pair the app with the code it shows. On a phone, use an address the phone can reach, not
+   `localhost`.
+2. Choose **Add sender** and copy its token.
+3. Send a card:
 
 ```bash
-scripts/prepare-test-fixtures
-cargo test --workspace --locked
+curl http://localhost:8767/api/v1/requests \
+  -H "Authorization: Bearer $NOD_TOKEN" -H "Content-Type: application/json" \
+  -d '{
+    "title": "Deploy version 42?",
+    "body_markdown": "The canary has been **healthy for 30 minutes**.",
+    "options": [
+      { "id": "approve", "label": "Approve", "kind": "approve" },
+      { "id": "later", "label": "Ask me tonight", "kind": "custom", "description": "Nothing ships until then." },
+      { "id": "reject", "label": "Reject", "kind": "reject" }
+    ]
+  }'
 ```
 
-Use stable Rust, OpenSSL for test certificates, and Node 22.12+ for the desktop
-frontend. On Linux, the full workspace also needs Tauri's GTK/WebKit system
-dependencies; `cargo test --workspace --exclude nod-desktop --locked` checks the
-remaining Rust components. The fixture script prepares both relay and server
-test certificates without replacing valid existing fixtures. The full pre-release
-gate (Swift, desktop frontend, drift check, end-to-end smoke) lives in
-[docs/release-checklist.md](docs/release-checklist.md), and
-`server/nod-server/scripts/nod-smoke` exercises a running server end to end.
+4. Wait for the answer:
+
+```bash
+curl "http://localhost:8767/api/v1/requests/$REQUEST_ID/wait?timeout_seconds=55" -H "Authorization: Bearer $NOD_TOKEN"
+```
+
+Before acting on an approval that matters, [verify it](docs/deploy.md#verifying-a-decision). Running Nod for good, with
+Docker, at login or over Tailscale, is in the [deployment guide](docs/deploy.md). There is also a
+[recipe for its own small VM](deploy/vm/README.md).
+
+## The apps
+
+| | |
+| --- | --- |
+| **Mac** (macOS 26) | The signed `.dmg` on the [release page](https://github.com/batteryshark/nod/releases/latest) |
+| **iPhone** (iOS 26) | [Build it](client/nod-apple/README.md) with your own Apple developer account. Apple delivers background alerts only from an app's own team, so your server needs your own push key |
+
+Both show [the same interface](client/app/README.md), which ships inside the app. A small native shell holds the keys,
+asks for Face ID and shows alerts. Another platform needs only another shell.
+
+## The admin page
+
+What's broken and how to fix it comes first. Then every card and what happened to it on each device.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screens/admin-dark.png">
+    <img src="assets/screens/admin-light.png" width="100%" alt="The admin page: channels with their senders on the left, problems and cards in the middle, and one card's history on the right.">
+  </picture>
+</p>
+
+## Post-quantum ready
+
+<a href="docs/crypto-agility-report-v2.0.0.pdf"><img src="assets/pqc-ready.jpg" alt="A parody certification seal reading Post Quantum Ready, with a cat in a tinfoil hat" width="150" align="right"></a>
+
+Nod is post-quantum ready. We have a badge and everything.
+
+The less funny version: every approval needs an ML-DSA-65 signature from a key in the Secure Enclave, next to a P-256 one.
+The server's connection to Apple prefers X25519MLKEM768, so an alert recorded today stays unreadable. The verifier agrees
+with all 225 published ML-DSA-65 test vectors we ran, from NIST and Wycheproof. The scores, the evidence
+and what still depends on Apple are in the [cryptographic agility report](docs/crypto-agility-report-v2.0.0.pdf).
+
+## For agents
+
+[`agent-skills`](agent-skills/README.md) teaches a coding agent to set up a server and to write good cards.
+
+## What's in here
+
+| | |
+| --- | --- |
+| `server/nod-server` | The server and its admin page ([API](server/nod-server/docs/API.md)) |
+| `client/app` | The interface the apps share |
+| `client/nod-apple` | The iPhone and Mac shell |
+| `tools/nod-verify` | Checks a signed approval offline |
+| `nod-proto` | Card and answer types, and [signing](docs/signing.md) |
+| `deploy/vm` | Nod on its own VM, with safe upgrades |
+
+[How it fits together](docs/architecture.md) covers the design. To run the tests, with stable Rust and Node 24.8 or later:
+
+```bash
+cargo test --workspace --locked
+cargo build -p nod-server -p nod-verify
+(cd server/nod-server/admin-tests && npm ci && npx playwright install chromium && npm test)
+(cd client/app/tests && npm ci && npx playwright install chromium && npm test)
+```
 
 ## License
 
-[AGPL-3.0](LICENSE). Self-host it freely; if you run a modified Nod as a
-service for others, share your changes.
+[AGPL-3.0](LICENSE). Host it freely. If you run a modified Nod as a service for others, share your changes.

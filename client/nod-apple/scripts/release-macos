@@ -14,14 +14,11 @@
 # ad-hoc); this script is the only path that produces a publishable DMG.
 #
 # Signing note: the app is signed WITHOUT entitlements, matching the verified
-# dev build. The App Attest entitlement in NodMac.entitlements is restricted
-# (it would force Developer ID provisioning-profile machinery) and macOS
-# enrollment treats attestation as best-effort — the server's report-only
-# mode accepts enrollments without it.
+# dev build; it needs none.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${1:-${NOD_MAC_MARKETING_VERSION:-1.1.1}}"
+VERSION="${1:-${NOD_MAC_MARKETING_VERSION:-2.0.0}}"
 NOTARY_PROFILE="${NOD_NOTARY_PROFILE:-nod-notary}"
 DIST_DIR="${ROOT_DIR}/build/release"
 APP_PATH="${ROOT_DIR}/build/DerivedData/Build/Products/Release/Nod.app"
