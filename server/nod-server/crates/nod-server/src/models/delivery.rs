@@ -7,15 +7,6 @@ pub enum NotificationDeliveryMode {
     Websocket,
 }
 
-impl NotificationDeliveryMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Push => "push",
-            Self::Websocket => "websocket",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct NotificationDelivery {
     pub mode: NotificationDeliveryMode,

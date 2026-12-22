@@ -1,6 +1,6 @@
 ---
 name: nod-notification-author
-description: Design high-quality Nod request payloads for automations, agents, scripts, and services, including audience targeting, decision behavior, options, callback wake-ups, dedupe, expiry, and privacy-safe notification text.
+description: Design high-quality Nod request payloads for automations, agents, scripts, and services, including audience targeting, decision behavior, options, dedupe, expiry, and privacy-safe notification text.
 ---
 
 # Nod Notification Author
@@ -13,7 +13,7 @@ payload for a human-facing automation.
 1. Identify the human decision needed, the issuer service, and the risk of
    getting no answer or the wrong answer.
 2. Choose the audience:
-   - Whole channel: set `channel_id` and omit `recipients`.
+   - Whole channel: use the token for that channel and omit `recipients`.
    - Specific users: set `recipients` to user ids on that channel.
 3. Choose the decision mode:
    - `shared`: first valid response resolves the request for everyone.
@@ -34,13 +34,11 @@ payload for a human-facing automation.
    - `dedupe_key` for retry-safe automations.
    - `expires_at` for stale decisions.
    - issuer-side wait/read when the automation needs the result.
-   - `callback_url` only as an unauthenticated wake-up hint; it is never
-     evidence of a decision.
 7. Protect privacy. Put sensitive details in the request body, fields, or links;
    use `notification.redact` for push-safe lock-screen text.
 8. Validate against the request contract before sending.
 9. Keep the create response. Before acting on any outcome, pipe that create
-   response and the decision (from read, wait, or the callback body) through
+   response and the decision (from read or wait) through
    `nod-verify` with your pinned device keys, and act only on exit 0. The
    server's `verified: true` is not your evidence; the verifier's exit code is.
 
@@ -49,8 +47,8 @@ payload for a human-facing automation.
 The server is not the root of trust for "approved". `nod-verify` recomputes the
 request digest from the create response you hold, rebuilds the canonical signing
 payload from the decision, and checks the device signature against keys you
-pinned out of band from the admin devices list. A decision with
-`"signature": null`, an unknown key, a mismatched digest, or any non-zero exit
+pinned out of band from the admin devices list. An approval with
+no signature, an unknown key, a mismatched digest, or any non-zero exit
 is not an approval, whatever the response body says.
 
 ## References
@@ -59,7 +57,7 @@ is not an approval, whatever the response body says.
   reviewing field names.
 - Read `references/payload-examples.md` for copyable JSON patterns.
 - Read `references/validation-and-privacy.md` before testing a sender, handling
-  secrets, callback wake-ups, APNs, local client smoke checks, or verifying a
+  secrets, APNs, local client smoke checks, or verifying a
   decision with `nod-verify`.
 
 ## Output Standard

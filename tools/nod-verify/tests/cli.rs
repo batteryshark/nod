@@ -62,7 +62,7 @@ impl Fixture {
             ],
             request_digest: None,
             signing: None,
-            risk_advice: None,
+            card: None,
         };
         // What a 1.2.0 server returns at create time: the legacy line snapshot
         // at the top level plus the collapsed nod-request-v1 context.
@@ -235,6 +235,7 @@ fn option(id: &str, label: &str, kind: OptionKind) -> RequestOption {
     RequestOption {
         id: id.to_string(),
         label: label.to_string(),
+        description: None,
         kind,
         style: "default".to_string(),
         requires_text: false,
@@ -511,14 +512,14 @@ fn reports_which_encoder_a_receipt_bound() {
 }
 
 #[test]
-fn accepts_callback_body_and_bare_decision_shapes() {
+fn accepts_a_decision_response_and_bare_shapes() {
     let fx = Fixture::new();
     let decision = fx.decision("reject", "owner");
     let request = fx.write("created.json", &fx.created_response());
     let keys = fx.write("keys.json", &fx.keys("owner", &fx.key.public_key));
 
-    let callback = fx.write(
-        "callback.json",
+    let response = fx.write(
+        "response.json",
         &json!({
             "request_id": fx.request.id,
             "channel_id": "default",
@@ -528,7 +529,7 @@ fn accepts_callback_body_and_bare_decision_shapes() {
             "decision_resolution": "shared",
         }),
     );
-    let (code, report) = run(&base_args(&request, &callback, &keys));
+    let (code, report) = run(&base_args(&request, &response, &keys));
     assert_eq!(code, 0, "{report}");
     assert_eq!(report["option_id"], "reject");
 

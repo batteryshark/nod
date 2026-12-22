@@ -6,8 +6,10 @@ also accept the signed `nod_admin_session` cookie set by `/admin/session`.
 Token types:
 
 - Admin token: configured by `NOD_ADMIN_TOKEN`.
-- Issuer token: created by the admin API; used by agents/services to create
-  requests, read decisions, and optionally cancel their own pending requests.
+- Issuer token: created by the admin API for one channel. A sender uses it to
+  create requests, read decisions in its channel, and cancel its own pending
+  requests. The token decides the channel: a `channel_id` in the request is
+  ignored. A script that sends to two channels needs two tokens.
 - Device token: returned by `/api/v1/enroll`; used by native clients for
   transport authentication.
 
@@ -24,8 +26,17 @@ Create an issuer token:
 curl -sS -X POST http://127.0.0.1:8767/api/v1/admin/issuer-tokens \
   -H "Authorization: Bearer $NOD_ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"name":"agents","scopes":["requests:write","requests:read"]}'
+  -d '{"name":"agents","channel_id":"default"}'
 ```
+
+`PUT /api/v1/admin/issuer-tokens/{id}` with `{"channel_id":"…"}` moves the sender
+without changing its token. `POST …/{id}/replace` returns a new token and ends the
+old one, `DELETE …/{id}` removes the sender, and `POST …/{id}/restore` undoes that.
+`DELETE /api/v1/admin/channels/{id}` also removes the channel's senders unless
+`?move_senders_to=` names another channel.
+
+A token made before v2.0.0 that could send to only one channel now belongs to it.
+Any other keeps its old scopes until it is moved to a channel.
 
 Create an enrollment code:
 
@@ -50,43 +61,16 @@ Enroll a device with a decision signing key:
     "key_id": "device-key-id",
     "algorithm": "p256_mldsa65_v1",
     "public_key": "base64url-composite-public-key"
-  },
-  "attestation": {
-    "provider": "apple_app_attest",
-    "key_id": "app-attest-key-id",
-    "attestation_object": "base64url-cbor-attestation-object"
   }
 }
 ```
 
 `signing_key` is required: enrollment without one returns 400 and leaves the
-code unused. Every device decision must carry a signature verified under the
-key registered at enrollment; there is no unsigned path, and a device row that
-lacks a key cannot decide. The enrollment response and `/api/v1/users/me/devices`
+code unused. Every approval must carry a signature verified under the key
+registered at enrollment, and a device row that lacks a key cannot decide. The enrollment response and `/api/v1/users/me/devices`
 return `signing_key_id` and `signing_public_key` for each device, and so does the
 admin device list — public material, meant to be pinned by agents (see
 [Verifying a decision](#verifying-a-decision)).
-
-`attestation` is optional. When Apple App Attest is configured, the server
-verifies it in report-only mode during enrollment and stores only a sanitized
-summary: provider, status, key id, app identity, verification time, future
-assertion key material, counter, receipt hash, and failure reason. Raw
-attestation objects are never stored. Unsupported platforms and clients that
-omit attestation can still enroll.
-
-Configure Apple App Attest explicitly:
-
-```toml
-[device_attestation.apple_app_attest]
-mode = "report_only"
-team_id = "YOUR_TEAM_ID"
-bundle_ids = ["com.batteryshark.Boop"]
-environment = "production"
-```
-
-TestFlight, App Store, and Apple Developer Enterprise Program distributions
-operate in the production App Attest environment, so paired release builds should
-be verified against `production`.
 
 `native_app_id` is required whenever `push_provider` and `push_token` are
 present. For Apple APNs it must be the bundle id/APNs topic, such as
@@ -104,7 +88,7 @@ WebSocket `hello` envelope include required notification delivery metadata:
 ```
 
 `mode` is either `push` or `websocket`. `push` means this iOS/watchOS device
-has a usable token and a matching configured APNs provider/bundle route. `websocket` means clients should present `created` WebSocket sync
+has registered a token for the app the server pushes to. `websocket` means clients should present `created` WebSocket sync
 events as local notifications while connected. APNs routing is transparent to
 device clients.
 
@@ -145,6 +129,7 @@ curl -sS -X POST http://127.0.0.1:8767/api/v1/requests \
     "options":[
       {"id":"approve","label":"Approve","kind":"approve"},
       {"id":"approve_notes","label":"Approve with notes","kind":"approve_with_text","text_placeholder":"Notes"},
+      {"id":"canary","label":"Canary only","kind":"custom","style":"recommended","description":"One server, for an hour."},
       {"id":"reject","label":"Reject","kind":"reject"}
     ]
   }'
@@ -158,31 +143,14 @@ request details are suppressed in redacted native alerts; full content remains
 in the authenticated inbox. Personal device `hide_content` overrides even the
 issuer's supplied preview text.
 
-The `request.signing` context carries the versioned request digest the server
-issues. Ordinary cards pair `nod-request-v1` with `nod-decision-v1`; cards with
-an `answer_field` pair `nod-request-v2` with `nod-decision-v2`:
+`description` puts a line under an option, and `"style": "recommended"` marks the one you would pick.
 
-```json
-{
-  "version": "nod-request-v1",
-  "recipients_commitment": "64-character-sha256-hex",
-  "request_digest": "64-character-sha256-hex"
-}
-```
+`request.card` is the whole card as one JSON string, written once by the server. A device signs
+`sha256("nod-card-v1\n" + card)`, in hex, and should show what that string says rather than the fields beside it.
+`signing.recipients_commitment` stands for the recipient list without revealing it to other recipients. The other digests
+in a response are for clients from before `card`. See [the signing note](../../../docs/signing.md).
 
-Clients independently recompute the digest over the visible immutable content
-and salted recipient commitment before signing; they must reject an unknown
-context version or a mismatch. The server's secret per-request salt prevents
-guessing hidden recipient IDs from the commitment. Issuer/admin full responses
-and single-recipient views also retain the top-level
-`request.request_digest` for backward compatibility; it is the frozen legacy
-line-snapshot value, unchanged from v1.1.0. Multi-recipient device projections
-omit it, which otherwise allows guessing hidden recipient IDs. Historical
-receipts that bound it, or the old `nod-request-v2` / `nod-request-v3` tags,
-remain verifiable: the server recomputes the candidate digests for the card's
-content and accepts a matching one. See
-[the signing note](../../../docs/signing.md) and the canonical implementations
-in [`nod-proto/src/signing.rs`](../../../nod-proto/src/signing.rs).
+A create that sets `answer_field` or `callback_url` is refused with 400.
 
 `recipients` explicitly targets users even when they have unsubscribed from the
 channel. When omitted, Nod targets the current subscribers. `decision_resolution`
@@ -197,76 +165,9 @@ returns 409. Its record survives until the request is removed by retention or
 channel deletion. `dedupe_key` retains its separate pending-only behavior.
 Both fields are accepted by `/api/v1/admin/test-requests`.
 
-Requests may include `callback_url`; accepted answers atomically queue an unsigned,
-retryable wake-up with a frozen legacy cumulative payload. Do not treat the callback
-payload as proof of approval; read or wait through the authenticated endpoint,
-then run the decision through [`nod-verify`](#verifying-a-decision) with your
-pinned keys before acting.
-The unchanged body contains `request_id`, `channel_id`, `status`, `decision`,
-`decisions`, and `decision_resolution`. `Nod-Delivery-Id`, `Nod-Event-Id`, and
-`Nod-Request-Revision` headers remain stable across retries; receivers must
-durably deduplicate deliveries to avoid repeated external effects. See
-[callback policies](../../../docs/deploy.md#callback-audit-and-delivery-policies).
-
-### Integration events and origin
-
-Create optionally accepts server-only `origin` with `session`, `directory`, and
-optional `reference`. It is not part of native DTOs or signing bytes. Validation
-requires a nonempty `ses_`-prefixed session (more than four, at most 256 bytes),
-an absolute `/`-prefixed directory (at most 4096 bytes), and, when present, a
-nonempty reference (at most 512 bytes); control characters and unknown origin
-fields are rejected. Nod does not check the directory on its host, execute it,
-or change into it. Treat origin-write issuers as trusted routing authorities.
-
-Origin is immutable. Matching idempotency retries reuse the original request;
-changed origin under the same key conflicts. Origin-absent callers retain the
-legacy fingerprint behavior. Pending dedupe is not durable idempotency: a
-supplied origin must match the existing binding, including rejecting a supplied
-origin when the existing request has none. An origin-absent dedupe retry neither
-erases nor replaces an existing binding. Deduped calls add no event/revision.
-
-Protected integration routes (Bearer admin or issuer; devices forbidden):
-
-- `GET /api/v1/integrations/events?after=0&limit=100` returns
-  `{events:[{seq,envelope}],next_cursor,high_water}`. `after` defaults to zero;
-  `limit` is 1–500. For bounded catch-up retain the first `high_water` and pass
-  `through=<high_water>` on subsequent pages with `after=<next_cursor>`.
-  Cursors are local journal sequence numbers, not request revisions or broker
-  sequences. `through` must be between `after` and the current high-water.
-  Cursor advancement includes scanned unauthorized rows: an empty filtered page
-  is not the end unless the cursor has reached the fixed high-water.
-- `GET /api/v1/integrations/events/{event_id}` returns
-  `{envelope,channel_id,created_by_issuer_token_id,origin,decision}`. Read
-  authorization uses the saved channel even after request pruning; existing
-  issuer request-write scopes imply read. Read-capable issuers can scan but see
-  only authorized channels. Revoked credentials do not retain access. Detail
-  contains exactly the accepted individual decision, not the first answer from
-  a later cumulative snapshot.
-- `POST /api/v1/integrations/requests/{request_id}/origin` accepts the origin
-  object directly. Requires channel request-write authorization; an issuer must
-  also be the request's creator (admin may register). Pending-only: absent
-  binding is installed, same binding is idempotent, replacement conflicts.
-  This does not increment revision, fabricate an event, or rewrite original
-  created-event detail. Reconcile migration races before owner cutover.
-
-One accepted create, individual answer, cancel or expiry produces one immutable
-event/revision transactionally. Types are `nod.request.created`,
-`nod.answer.recorded`, `nod.request.cancelled`, `nod.request.expired`; NATS
-subjects prepend `ev.`. CloudEvents 1.0 fields include stable `id`, persisted
-node `source` (`nod/<node-id>`), request-ID `subject`, `type`, `time`, and JSON
-`data`: `schema_version`, `request_id`, `revision`, `aggregate_status`, and
-`decision_resolution`. Answers also carry opaque `decision_id` equal to event
-ID. Per-user intermediate answers remain aggregate `pending`; final/shared
-answers are `resolved`. Process each unseen individual event, including older
-revisions delivered out of order; do not deduplicate by request ID alone.
-
-Broad events omit answer text/options, signatures, recipients and origin
-session/directory/reference. IDs/timing/status still reveal activity. Fetch
-private evidence only through authorized Nod HTTP, not an event-supplied URL.
-Journal evidence is retained independently of request pruning and broker
-retention. Existing signed-device decision semantics are unchanged; neither a
-bus message nor callback grants approval. No broker command endpoint or client
-broker credentials are introduced.
+Nod does not call back: read `/decision` or hold `/wait` open, then run the
+decision through [`nod-verify`](#verifying-a-decision) with your pinned keys
+before acting.
 
 List visible requests for a registered device:
 
@@ -310,8 +211,8 @@ Submit a signed decision:
     "algorithm": "p256_mldsa65_v1",
     "nonce": "unique-device-nonce",
     "signed_at": "2026-05-31T12:00:00.000Z",
-    "request_digest": "server-provided-request-digest",
-    "signature": "base64url-der-ecdsa-signature"
+    "request_digest": "sha256-of-the-card-text",
+    "signature": "base64url-composite-signature"
   }
 }
 ```
@@ -346,11 +247,10 @@ as its FIPS 204 context. A device enrolled under any other algorithm is revoked
 when the server starts and must enroll again.
 
 The server verifies both signatures, rejects nonce reuse per
-device key, and stores the signature metadata on the decision record. A
-signature is mandatory: an unsigned submission, or one from a device row
-without a registered key, is rejected with 400, so a recorded decision from a
-device always carries a `signature` record. `signature: null` on a decision view
-is therefore a verification failure, not a weaker form of approval.
+device key, and stores the signature metadata on the decision record. An
+approval (`approve` or `approve_with_text`) without a signature is rejected with
+400, so a recorded approval always carries a `signature` record, and one without
+it is a verification failure. Other answers may be sent without a signature.
 
 ### Verifying a decision
 
@@ -363,24 +263,17 @@ nod-verify --request created.json --decision decision.json --keys keys.json \
   --expect-user owner --expect-option approve
 ```
 
-- `created.json` is the `POST /api/v1/requests` response body (or its
-  `request` object). `signature.request_digest` must equal the digest
-  recomputed from it under one of the encoders valid for that card: for an
-  ordinary card the structured `nod-request-v1` over
-  `signing.recipients_commitment` (or the legacy line snapshot / legacy
-  `nod-request-v2`), for a card with an `answer_field` the value
-  `nod-request-v2` (or the legacy `nod-request-v3`); never the line snapshot
-  for a value card. The report names the encoder that matched
-  (`digest_encoder`: `structured`, `value`, or `legacy-*`) and its tag
-  (`digest_version`); see [the signing note](../../../docs/signing.md).
-- `decision.json` is the `/decision` or `/wait` body, the callback body, or a
+- `created.json` is the `POST /api/v1/requests` response body (or its `request` object). The signature must cover its
+  `card` text, and its readable fields must say the same as that text. The report's `digest_encoder` is then `card`; other
+  values name a digest from an older client, described in [the signing note](../../../docs/signing.md).
+- `decision.json` is the `/decision` or `/wait` body, or a
   bare decision record. For `per_user` responses `--expect-user` picks the entry.
 - `keys.json` is `{"keys":[{"user_id":"owner","key_id":"…","public_key":"…"}]}`
   with values copied from the admin devices list (`signing_key_id`,
   `signing_public_key`) at enrollment time. The `public_key` the server embeds
   in a receipt is ignored.
 
-The verifier refuses `signature: null`, requires `algorithm` to be
+The verifier refuses an answer without a signature, requires `algorithm` to be
 `p256_mldsa65_v1`, rebuilds `signing_payload` from the decision's fields
 (`nod-decision-v1`, or `nod-decision-v2` with `answer_value`) and requires byte
 equality with the recorded payload, checks the option id and kind against the
@@ -418,22 +311,33 @@ scoped to the owning user. Use OS Focus/Do Not Disturb for recurring quiet hours
 
 ## Operations and receipt evidence
 
-`GET /api/v1/admin/activity` returns the latest 50 full requests, latest 100 push
-delivery records, and `{ "healthy": bool, "last_error": string|null }` audit
-health. Each delivery includes `request_id`, `device_id`, `status`, `attempts`,
-`updated_at`, and `error`; statuses are `queued`, `sending`, `accepted`, `failed`,
-and `skipped`. Accepted means the upstream accepted the push, not that a person
-saw it. See [delivery policies and backup/restore](../../../docs/deploy.md#callback-audit-and-delivery-policies).
+`GET /api/v1/admin/overview` returns the setup: channels, senders, devices,
+removed ones, recent refusals, passkeys, and audit health. Devices whose alerts
+fail carry `no_alerts` with the time, the count and the last error.
 
-Activity also returns `integrations` with `publisher_status`,
-`lifecycle_total`, `lifecycle_pending`, `lifecycle_retrying`,
-`lifecycle_max_attempts`, `lifecycle_oldest_pending_at`, `callbacks_queued`,
-`callbacks_retrying`, `callbacks_blocked_policy`, `callbacks_sending`,
-`callbacks_delivered`, `callbacks_max_attempts`, and
-`callbacks_oldest_pending_at`. Oldest timestamps are nullable. Connected is
-connection readiness, not proof all events were published; JSONL audit health
-is separate from lifecycle/callback/push delivery readiness. Queue summaries
-are operational state, not full per-attempt audit history.
+`GET /api/v1/admin/cards` lists cards newest first, 60 at a time, with `next` as
+the following `before`. It takes `q`, `channel`, `sender`, `device`, `id`, and
+`show` (`all`, `waiting`, `missed`). Each card has its title, answer, and one
+`alerts` entry per phone: `queued`, `sending`, `accepted`, `failed` or `skipped`,
+with the reason. Accepted means Apple took the push, not that a person saw it.
+Card bodies are never included.
+
+Cards the server refused appear here with `status: "refused"`, a `reason` and how
+many times the same card was refused. They are not requests: no device receives
+them and they cannot be answered. They are pruned with everything else. See
+[delivery policies and backup/restore](../../../docs/deploy.md#audit-and-delivery-policies).
+
+### Touch ID
+
+`POST /admin/challenge` with a `purpose` (`sign_in`, `add_device`,
+`change_passkeys`, `register`) returns a single-use challenge and the registered
+passkey IDs. `POST /admin/session/passkey` trades an assertion for a session.
+While a passkey exists, a session must add `confirm` to
+`POST /api/v1/admin/users/{id}/enrollment-codes`: either
+`{"passkey": <assertion>}` for that purpose or `{"token": "<admin token>"}`.
+Otherwise the answer is 403 `confirmation_required`. Registering or removing a
+passkey always needs one. Requests that send the admin token as a bearer token are
+unaffected. Only ES256 with user verification is accepted.
 
 New signature receipts include `public_key` alongside the canonical
 `signing_payload` and signature. Device revocation and user deletion preserve

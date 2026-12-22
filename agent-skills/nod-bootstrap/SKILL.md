@@ -17,15 +17,16 @@ Nod server.
 3. Start the server privately on `127.0.0.1:8767` or behind a private tunnel.
 4. Open `/admin`, create users/channels if needed, and mint enrollment codes.
 5. Enroll clients against the server URL.
-6. Create issuer tokens with the least scopes needed by each automation.
+6. Add a sender for each automation. Its token works for one channel; an
+   automation that uses two channels needs two tokens.
 7. Send a first request to the `default` channel.
 8. Verify health, sync, decision signing, and issuer read/wait behavior.
 9. Explain APNs honestly:
-   - macOS, Windows, and TUI can receive while connected over WebSocket sync.
+   - the macOS app receives cards while connected over WebSocket sync.
    - iOS foreground sync works while connected.
    - iOS background and lock-screen push needs APNs.
-   - Do not claim content-private push relay or fully private notification
-     content unless the current deployment is actually configured that way.
+   - Do not claim notification content is private: Apple and the lock screen see
+     the preview unless it is redacted.
 
 ## References
 

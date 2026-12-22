@@ -17,8 +17,6 @@ use crate::{
 
 #[derive(Default)]
 pub struct CreateRequestMetadata<'a> {
-    pub(crate) advisor_notes: &'a [crate::config::AdvisorNote],
-    pub origin: Option<&'a crate::db::lifecycle::Origin>,
     pub created_by_issuer_token_id: Option<&'a str>,
     pub idempotency_key: Option<&'a str>,
 }
@@ -38,9 +36,7 @@ pub async fn create_request(
             let recipients =
                 resolve_request_recipients(transaction, &req.channel_id, req.recipients.as_ref())
                     .await?;
-            if let Some(pending) =
-                reusable_pending_request(transaction, &req, &recipients, metadata.origin).await?
-            {
+            if let Some(pending) = reusable_pending_request(transaction, &req, &recipients).await? {
                 retry
                     .bind(transaction, &req.channel_id, &pending.id)
                     .await?;
@@ -65,13 +61,23 @@ async fn insert_new_request(
     recipients: &[String],
     retry: &IdempotencyBinding<'_>,
 ) -> Result<DecisionRequest, ApiError> {
-    let advice = super::advisor::assess(
-        connection,
-        &req,
-        metadata.created_by_issuer_token_id,
-        metadata.advisor_notes,
-    )
-    .await?;
+    // Only for a new card: an exact retry of an old create still gets its card.
+    if req.expires_at.is_some_and(|at| at <= chrono::Utc::now()) {
+        return Err(ApiError::BadRequest(
+            "expires_at is already in the past".to_string(),
+        ));
+    }
+    // The field stays in the signed card format, but nothing sends callbacks.
+    if req.callback_url.is_some() {
+        return Err(ApiError::BadRequest(
+            "callback_url is no longer supported; read /decision or /wait".to_string(),
+        ));
+    }
+    if req.answer_field.is_some() {
+        return Err(ApiError::BadRequest(
+            "answer_field is no longer supported; use an option with requires_text".to_string(),
+        ));
+    }
     let answer_field_json = req
         .answer_field
         .as_ref()
@@ -91,9 +97,9 @@ async fn insert_new_request(
         INSERT INTO requests (
             id, channel_id, title, summary, body_markdown, fields_json, links_json,
             image_url, notification_json, dedupe_key, expires_at, status,
-            created_at, updated_at, callback_url, decision_resolution, created_by_issuer_token_id, recipient_salt, explicit_recipients, answer_field_json, risk_advice_json
+            created_at, updated_at, callback_url, decision_resolution, created_by_issuer_token_id, recipient_salt, explicit_recipients, answer_field_json
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, lower(hex(randomblob(32))), ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, lower(hex(randomblob(32))), ?, ?)
         "#,
     )
     .bind(&id)
@@ -117,7 +123,6 @@ async fn insert_new_request(
     .bind(metadata.created_by_issuer_token_id)
     .bind(req.recipients.is_some())
     .bind(answer_field_json)
-    .bind(serde_json::to_string(&advice)?)
     .execute(&mut *connection)
     .await?;
 
@@ -130,36 +135,46 @@ async fn insert_new_request(
     }
 
     // Keep the push outbox atomic with creation so a process restart between
-    // committing the request and broadcasting it cannot lose push delivery.
+    // committing the request and broadcasting it cannot lose push delivery. A
+    // phone that is not signed up for alerts gets a row that says so.
     sqlx::query(
-        "INSERT INTO push_deliveries(request_id,device_id,status,attempts,updated_at)
-         SELECT ?,d.id,'queued',0,? FROM devices d
+        "INSERT INTO push_deliveries(request_id,device_id,status,attempts,updated_at,error)
+         SELECT ?,d.id,CASE WHEN d.push_token IS NULL THEN 'skipped' ELSE 'queued' END,0,?,
+                CASE WHEN d.push_token IS NULL THEN ? END FROM devices d
          JOIN request_recipients r ON r.user_id=d.user_id AND r.request_id=?
-         WHERE d.revoked_at IS NULL AND d.push_token IS NOT NULL AND TRIM(d.push_token)!=''
-               AND d.native_app_id IS NOT NULL AND TRIM(d.native_app_id)!=''",
+         WHERE d.revoked_at IS NULL AND (d.push_token IS NOT NULL OR d.platform IN ('ios','watchos'))",
     )
     .bind(&id)
     .bind(&now)
+    .bind(crate::db::push_deliveries::NOT_REGISTERED)
     .bind(&id)
     .execute(&mut *connection)
     .await?;
 
     retry.bind(connection, &req.channel_id, &id).await?;
-    let request = get_request_on(connection, &id).await?;
-    if let Some(origin) = metadata.origin {
-        sqlx::query(
-            "INSERT INTO request_origins(request_id,session,directory,reference) VALUES(?,?,?,?)",
-        )
-        .bind(&id)
-        .bind(&origin.session)
-        .bind(&origin.directory)
-        .bind(&origin.reference)
-        .execute(&mut *connection)
+    write_card(connection, &id).await?;
+    get_request_on(connection, &id).await
+}
+
+/// Write the card's signed text from its stored fields. Never written twice: a
+/// device may already have signed it.
+pub(crate) async fn write_card(
+    connection: &mut SqliteConnection,
+    id: &str,
+) -> Result<(), ApiError> {
+    let wire = get_request_on(connection, id).await?.to_wire();
+    let commitment = wire
+        .signing
+        .as_ref()
+        .map_or("", |signing| signing.recipients_commitment.as_str());
+    let text = nod_proto::card_text(&wire, commitment)
+        .map_err(|error| ApiError::Internal(error.to_string()))?;
+    sqlx::query("UPDATE requests SET card = ? WHERE id = ? AND card IS NULL")
+        .bind(text)
+        .bind(id)
+        .execute(connection)
         .await?;
-    }
-    crate::db::lifecycle::append_lifecycle_on(connection, &request, "nod.request.created", None)
-        .await?;
-    Ok(request)
+    Ok(())
 }
 
 fn request_summary(summary: String, body_markdown: &str) -> String {
@@ -199,9 +214,9 @@ async fn insert_option(
         r#"
         INSERT INTO request_options (
             request_id, option_id, kind, label, style, requires_text, text_placeholder,
-            destructive, foreground, created_at
+            destructive, foreground, created_at, description
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         "#,
     )
     .bind(request_id)
@@ -214,6 +229,7 @@ async fn insert_option(
     .bind(if option.destructive { 1 } else { 0 })
     .bind(if option.foreground { 1 } else { 0 })
     .bind(now_string())
+    .bind(option.description)
     .execute(&mut *connection)
     .await?;
     Ok(())
@@ -297,7 +313,6 @@ async fn reusable_pending_request(
     connection: &mut SqliteConnection,
     req: &CreateDecisionRequest,
     recipients: &[String],
-    origin: Option<&crate::db::lifecycle::Origin>,
 ) -> Result<Option<DecisionRequest>, ApiError> {
     let Some(key) = &req.dedupe_key else {
         return Ok(None);
@@ -311,25 +326,11 @@ async fn reusable_pending_request(
     .await?;
     let Some(id) = id else { return Ok(None) };
     let pending = get_request_on(connection, &id).await?;
-    if req.answer_field.is_some() || pending.answer_field.is_some() {
-        if !same_value_card(req, &pending, recipients)
-            || crate::db::lifecycle::origin_on(connection, &id)
-                .await?
-                .as_ref()
-                != origin
-        {
-            return Err(ApiError::Conflict(
-                "pending value request has different content".into(),
-            ));
-        }
-    } else if origin.is_some()
-        && crate::db::lifecycle::origin_on(connection, &id)
-            .await?
-            .as_ref()
-            != origin
+    if (req.answer_field.is_some() || pending.answer_field.is_some())
+        && !same_value_card(req, &pending, recipients)
     {
         return Err(ApiError::Conflict(
-            "pending request has a different origin binding".into(),
+            "pending value request has different content".into(),
         ));
     }
     Ok(Some(pending))
@@ -392,20 +393,7 @@ impl<'a> IdempotencyBinding<'a> {
                 "idempotency_key must contain 1 to 128 bytes".to_string(),
             ));
         }
-        let legacy_fingerprint = format!("{:x}", Sha256::digest(serde_json::to_vec(req)?));
-        let fingerprint = if let Some(origin) = metadata.origin {
-            origin.validate()?;
-            format!(
-                "origin-v1:{:x}",
-                Sha256::digest(serde_json::to_vec(&(
-                    "origin-v1",
-                    &legacy_fingerprint,
-                    origin
-                ))?)
-            )
-        } else {
-            legacy_fingerprint
-        };
+        let fingerprint = format!("{:x}", Sha256::digest(serde_json::to_vec(req)?));
         Ok(Self {
             scope: metadata.created_by_issuer_token_id.unwrap_or("admin"),
             key,

@@ -11,7 +11,7 @@ Required:
 
 Common optional fields:
 
-- `channel_id`: ASCII slug, defaults to `default`.
+- `channel_id`: ignored for a normal issuer token, which belongs to one channel.
 - `recipients`: non-empty list of user ids when targeting specific users.
 - `decision_resolution`: `shared` or `per_user`, defaults to `shared`.
 - `summary`: short scan line. If empty, Nod derives it from the first body line.
@@ -23,8 +23,6 @@ Common optional fields:
 - `dedupe_key`: retry id for a pending request in the same channel.
 - `expires_at`: RFC 3339 UTC timestamp.
 - `options`: list of request options.
-- `callback_url`: absolute `http` or `https` URL called after a decision as an
-  unsigned wake-up hint only.
 - `template_id`, `template_version`, `variables`: accepted metadata for rendered
   templates. Nod stores the rendered request snapshot, not the template inputs.
 
@@ -79,9 +77,11 @@ Option fields:
 
 - `id`: ASCII slug, unique within the request.
 - `label`: human-facing button label, required.
+- `description`: optional line under the label. Use it when a choice needs explaining,
+  instead of describing the choices in the body.
 - `kind`: one of `approve`, `approve_with_text`, `reject`,
   `reject_with_text`, `dismiss`, `open`, `custom`.
-- `style`: optional client hint, defaults to `default`.
+- `style`: `recommended` marks the choice you would pick. Mark at most one.
 - `requires_text`: optional boolean. Nod forces this to `true` for
   `approve_with_text` and `reject_with_text`.
 - `text_placeholder`: optional prompt shown by clients for text options.
@@ -112,15 +112,12 @@ notification preferences. APNs delivery is best effort; WebSocket sync and
 decision reads are the source of truth for state, and `nod-verify` against
 pinned device keys is the final authority on whether a decision counts.
 
-## Callback Behavior
+## Decision Response
 
-When `callback_url` is set, Nod sends an unsigned, best-effort POST after a
-decision is recorded. Treat it as a wake-up hint only: authenticate the receiver
-route yourself, ignore forged or duplicate deliveries, and verify the decision
-with `nod-verify` against your pinned keys before acting (see
-`validation-and-privacy.md`, "Verify Before Acting").
-
-The payload contains:
+Nod does not call back, and refuses a card that sets `callback_url`. Read
+`/api/v1/requests/{request_id}/decision` or hold `/wait` open, then verify the
+decision with `nod-verify` against your pinned keys before acting (see
+`validation-and-privacy.md`, "Verify Before Acting"). The response contains:
 
 ```json
 {
@@ -153,12 +150,8 @@ The payload contains:
 }
 ```
 
-Every device decision carries a `signature` record. `"signature": null` is a
-verification failure, not an unsigned-but-valid decision: `nod-verify` exits 1
-on it, and so should you. Do not trust `verified` or `public_key` from the
+An approval (`approve`, `approve_with_text`) always carries a `signature` record;
+other answers may come without one. An approval without a signature is not an
+approval: `nod-verify` exits 1 on it, and so should you. Do not trust `verified` or `public_key` from the
 server either; the verifier recomputes everything from your create response and
 your pinned keys.
-
-Callback failures are logged and audited, but they do not undo the recorded
-decision. Issuers that need a durable or security-sensitive result must read or
-wait for the decision and pass it through `nod-verify`.

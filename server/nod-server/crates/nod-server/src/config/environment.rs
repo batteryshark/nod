@@ -2,10 +2,7 @@ use std::{env, fs, path::PathBuf};
 
 use anyhow::{bail, Context};
 
-use super::{
-    ApnsDirectConfig, ApnsRelayConfig, AppAttestEnvironment, AppleAppAttestConfig, Config,
-    DeviceAttestationMode,
-};
+use super::{ApnsDirectConfig, Config};
 
 pub(super) fn optional_env(name: &str) -> Option<String> {
     env::var(name)
@@ -15,30 +12,6 @@ pub(super) fn optional_env(name: &str) -> Option<String> {
 }
 
 pub(super) fn apply_server_env(config: &mut Config) -> anyhow::Result<()> {
-    if let Some(value) = raw_env("NOD_TOWER_NATS_USER") {
-        config.integrations.nats.user = Some(value);
-    }
-    if let Some(value) = raw_env("NOD_TOWER_PASSWORD_FILE") {
-        config.integrations.nats.password_file = Some(PathBuf::from(value));
-    }
-    if let Some(value) = raw_env("NOD_TOWER_INBOX_PREFIX") {
-        config.integrations.nats.inbox_prefix = Some(value);
-    }
-    if let Some(value) = raw_env("NOD_NATS_URL") {
-        config.integrations.nats.url = Some(value);
-    }
-    if let Some(value) = raw_env("NOD_TOWER_NATS_URL") {
-        config.integrations.nats.url = Some(value);
-    }
-    if let Some(value) = raw_env("NOD_NATS_CREDENTIALS_FILE") {
-        config.integrations.nats.credentials_file = Some(PathBuf::from(value));
-    }
-    if let Some(value) = raw_env("NOD_NATS_TOKEN_FILE") {
-        config.integrations.nats.token_file = Some(PathBuf::from(value));
-    }
-    if let Some(value) = raw_env("NOD_NATS_EXPECTED_STREAM") {
-        config.integrations.nats.expected_stream = value;
-    }
     if let Some(value) = raw_env("NOD_BIND") {
         config.bind = value;
     }
@@ -53,15 +26,13 @@ pub(super) fn apply_server_env(config: &mut Config) -> anyhow::Result<()> {
             .parse()
             .with_context(|| format!("NOD_RETENTION_DAYS must be an integer, got {value:?}"))?;
     }
+    if let Some(value) = optional_env("NOD_PUBLIC_URL") {
+        config.public_url = Some(value.trim_end_matches('/').to_string());
+    }
     if let Some(value) = injected_value("NOD_ADMIN_TOKEN")? {
         config.secrets.set_admin_token(value);
     }
-    if let Some(value) = raw_env("NOD_CALLBACK_ALLOWED_ORIGINS") {
-        config.callback_allowed_origins = Some(split_secret_list(&value));
-    }
     apply_apns_direct_env(&mut config.notifications.apns_direct)?;
-    apply_apns_relay_env(&mut config.notifications.apns_relay)?;
-    apply_apple_app_attest_env(&mut config.device_attestation.apple_app_attest)?;
     Ok(())
 }
 
@@ -80,41 +51,6 @@ fn apply_apns_direct_env(config: &mut ApnsDirectConfig) -> anyhow::Result<()> {
     }
     if let Some(value) = raw_env("NOD_APNS_DIRECT_ENVIRONMENT") {
         config.environment = Some(value);
-    }
-    Ok(())
-}
-
-fn apply_apns_relay_env(config: &mut ApnsRelayConfig) -> anyhow::Result<()> {
-    if let Some(value) = raw_env("NOD_APNS_RELAY_URL") {
-        config.url = Some(value);
-    }
-    if let Some(value) = raw_env("NOD_APNS_RELAY_NATIVE_APP_ID") {
-        config.native_app_id = Some(value);
-    }
-    if let Some(value) = injected_value("NOD_APNS_RELAY_CLIENT_CERT_PATH")? {
-        config.tls.client_cert_path = Some(PathBuf::from(value));
-    }
-    if let Some(value) = injected_value("NOD_APNS_RELAY_CLIENT_KEY_PATH")? {
-        config.tls.client_key_path = Some(PathBuf::from(value));
-    }
-    if let Some(value) = injected_value("NOD_APNS_RELAY_CA_CERT_PATH")? {
-        config.tls.ca_cert_path = Some(PathBuf::from(value));
-    }
-    Ok(())
-}
-
-fn apply_apple_app_attest_env(config: &mut AppleAppAttestConfig) -> anyhow::Result<()> {
-    if let Some(value) = raw_env("NOD_APPLE_APP_ATTEST_MODE") {
-        config.mode = DeviceAttestationMode::parse(&value)?;
-    }
-    if let Some(value) = raw_env("NOD_APPLE_APP_ATTEST_TEAM_ID") {
-        config.team_id = Some(value);
-    }
-    if let Some(value) = raw_env("NOD_APPLE_APP_ATTEST_BUNDLE_IDS") {
-        config.bundle_ids = split_secret_list(&value);
-    }
-    if let Some(value) = raw_env("NOD_APPLE_APP_ATTEST_ENVIRONMENT") {
-        config.environment = AppAttestEnvironment::parse(&value)?;
     }
     Ok(())
 }
@@ -150,13 +86,4 @@ fn non_empty_value(name: &str, value: String) -> anyhow::Result<Option<String>> 
         bail!("{name} must not be empty");
     }
     Ok(Some(value))
-}
-
-fn split_secret_list(value: &str) -> Vec<String> {
-    value
-        .split([',', '\n'])
-        .map(str::trim)
-        .filter(|key| !key.is_empty())
-        .map(ToOwned::to_owned)
-        .collect()
 }

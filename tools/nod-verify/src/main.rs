@@ -19,7 +19,7 @@ const USAGE: &str = "usage: nod-verify --request created.json --decision decisio
 [--expect-user USER] [--expect-option OPTION] [--strict-time] [--max-clock-skew SECONDS] [--now RFC3339]
 
   --request   the create response (`{\"request_id\",\"deduped\",\"request\":{...}}`) or a bare request
-  --decision  the /decision or /wait response, the callback body, or a bare decision record
+  --decision  the /decision or /wait response, or a bare decision record
   --keys      `{\"keys\":[{\"user_id\":\"owner\",\"key_id\":\"...\",\"public_key\":\"...\"}]}`; values come
               from the admin devices list (`signing_key_id`, `signing_public_key`), recorded at enrollment
   --expect-user     require the verified actor to be this user id
@@ -292,8 +292,7 @@ enum DecisionSource {
     NotRecorded(String),
 }
 
-/// Accept the `/decision` or `/wait` response, the callback body, or a bare
-/// decision record. Per-user responses need `--expect-user` unless exactly one
+/// Accept the `/decision` or `/wait` response, or a bare decision record. Per-user responses need `--expect-user` unless exactly one
 /// decision is present.
 fn load_decision(path: &PathBuf, expect_user: Option<&str>) -> anyhow::Result<DecisionSource> {
     let value = read_json(path)?;

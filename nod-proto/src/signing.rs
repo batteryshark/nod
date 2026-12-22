@@ -4,9 +4,8 @@
 //! A decision is signed twice, by a P-256 key and by an ML-DSA-65 key, and both
 //! signatures must verify (`p256_mldsa65_v1`). Forging one needs a break of
 //! both: the classical curve and the post-quantum lattice scheme. Apple devices
-//! hold both keys in the Secure Enclave and only verify here; software clients
-//! sign here. Pure-Rust `p256` and `ml-dsa` cross-compile cleanly into the
-//! Apple clients via UniFFI.
+//! sign with keys in the Secure Enclave; this module verifies. Signing in
+//! software is here for tests and tools.
 //!
 //! Every formatting choice in the canonical strings is load-bearing: millisecond
 //! RFC3339 with a `Z` suffix, field order, the `\n` joins, the version tags, and
@@ -678,6 +677,7 @@ mod tests {
             options: vec![RequestOption {
                 id: "approve".to_string(),
                 label: "Approve".to_string(),
+                description: None,
                 kind: OptionKind::Approve,
                 style: "default".to_string(),
                 requires_text: false,
@@ -687,13 +687,8 @@ mod tests {
             }],
             request_digest: None,
             signing: None,
+            card: None,
             // Advice must not change any of the frozen digest vectors above.
-            risk_advice: Some(crate::RiskAdvice {
-                level: crate::RiskLevel::Medium,
-                reason: "Display only".into(),
-                history: Some("Prior request".into()),
-                context: Some("Operator context".into()),
-            }),
         }
     }
 
@@ -791,6 +786,39 @@ mod tests {
             verify_payload(&keys.public_key, b"msg", &forged).unwrap_err(),
             SigningError::SignatureMismatch
         ));
+    }
+
+    /// At post-quantum sizes: one changed bit in any byte of the 3.4 KB
+    /// signature or the 2 KB public key, or a signature cut short, must fail.
+    #[test]
+    fn any_changed_byte_is_rejected() {
+        let key = generate_signing_key();
+        let sig = sign_payload(&key.private_key, b"msg").unwrap();
+        let accepts = |public: &[u8], sig: &[u8]| {
+            let [public, sig] = [public, sig].map(|bytes| URL_SAFE_NO_PAD.encode(bytes));
+            verify_payload(&public, b"msg", &sig).is_ok()
+        };
+        let [public, sig] = [&key.public_key, &sig].map(|b64| URL_SAFE_NO_PAD.decode(b64).unwrap());
+        assert!(accepts(&public, &sig));
+        let flip = |bytes: &[u8], at: usize| {
+            let mut bytes = bytes.to_vec();
+            bytes[at] ^= 1 << (at % 8);
+            bytes
+        };
+        std::thread::scope(|scope| {
+            for part in 0..4 {
+                let (public, sig, accepts, flip) = (&public, &sig, &accepts, &flip);
+                scope.spawn(move || {
+                    for at in (part..sig.len()).step_by(4) {
+                        assert!(!accepts(public, &flip(sig, at)), "signature byte {at}");
+                        assert!(!accepts(public, &sig[..at]), "signature cut at {at}");
+                    }
+                    for at in (part..public.len()).step_by(4) {
+                        assert!(!accepts(&flip(public, at), sig), "public key byte {at}");
+                    }
+                });
+            }
+        });
     }
 
     #[test]

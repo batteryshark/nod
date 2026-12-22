@@ -19,8 +19,6 @@ pub use nod_proto::DecisionSignature as SubmitDecisionSignature;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DecisionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub risk_advice: Option<nod_proto::RiskAdvice>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer_field: Option<nod_proto::AnswerField>,
     pub id: String,
     pub channel_id: String,
@@ -49,6 +47,9 @@ pub struct DecisionRequest {
     #[serde(skip)]
     pub private_recipients: bool,
     pub signing: Option<nod_proto::RequestSigningContext>,
+    /// The stored text a device signs. Missing on cards answered before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<String>,
 }
 
 /// Server-internal result of creating a request (carries the internal model).
@@ -76,7 +77,6 @@ impl DecisionRequest {
 impl From<&DecisionRequest> for nod_proto::Request {
     fn from(request: &DecisionRequest) -> Self {
         nod_proto::Request {
-            risk_advice: request.risk_advice.clone(),
             answer_field: request.answer_field.clone(),
             id: request.id.clone(),
             request_id: request.id.clone(),
@@ -102,6 +102,7 @@ impl From<&DecisionRequest> for nod_proto::Request {
             options: request.options.clone(),
             request_digest: None,
             signing: request.signing.clone(),
+            card: request.card.clone(),
         }
     }
 }

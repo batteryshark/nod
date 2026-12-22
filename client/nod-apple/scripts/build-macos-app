@@ -14,22 +14,11 @@ BUILD_DIR="${NOD_MAC_BUILD_DIR:-${ROOT_DIR}/build/DerivedData/Build}"
 PRODUCTS_DIR="${BUILD_DIR}/Products"
 CONFIGURATION_BUILD_DIR="${PRODUCTS_DIR}/${CONFIGURATION}"
 APP_PATH="${CONFIGURATION_BUILD_DIR}/Nod.app"
-MARKETING_VERSION="${NOD_MAC_MARKETING_VERSION:-1.1.1}"
+MARKETING_VERSION="${NOD_MAC_MARKETING_VERSION:-2.0.0}"
 BUILD_NUMBER="${NOD_MAC_BUILD_NUMBER:-$(date -u +%Y%m%d%H%M)}"
 
 if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app/Contents/Developer ]]; then
   export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-fi
-
-# Regenerate the embedded Rust runtime first. nod_client_ffiFFI.xcframework is a
-# prebuilt binary, so without this an edit to nod-client-core silently runs old
-# code in the app (e.g. a missing wire field that blanks the UI). cargo caches,
-# so this is cheap when nod-client-core is unchanged. Set SKIP_FFI_REBUILD=1 to
-# skip (e.g. a pure-Swift iteration).
-if [[ "${SKIP_FFI_REBUILD:-0}" != "1" ]]; then
-  echo "==> Regenerating nod_client_ffiFFI.xcframework from current Rust source"
-  "${SCRIPT_DIR}/build-nod-client-ffi.sh"
-  echo
 fi
 
 echo "Building Nod macOS app bundle (${CONFIGURATION})"
@@ -84,7 +73,9 @@ signing_identity() {
     | awk -F '"' '/Apple Development:/ { print $2; exit }'
 }
 
-if ! codesign --verify --verbose=2 "${APP_PATH}" >/dev/null 2>&1; then
+# Without a team Xcode signs ad hoc, which macOS treats as a new app after every build: it asks for the Keychain and
+# alerts again.
+if ! codesign --verify --verbose=2 "${APP_PATH}" >/dev/null 2>&1 || codesign -dv "${APP_PATH}" 2>&1 | grep -q adhoc; then
   IDENTITY="$(signing_identity)"
   if [[ -n "${IDENTITY}" ]]; then
     codesign --force --deep --options runtime --sign "${IDENTITY}" "${APP_PATH}" >/dev/null 2>&1 || true

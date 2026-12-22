@@ -1,13 +1,12 @@
 mod admin;
 mod api;
-mod apns_relay;
 mod audit;
 mod auth;
 pub mod config;
 mod db;
-mod device_attestation;
 mod error;
 mod models;
+mod passkey;
 mod push;
 mod services;
 mod signing;

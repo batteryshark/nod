@@ -1,6 +1,5 @@
 //! Closed, single-value answer contract. Decimal and calendar values stay strings.
 use serde::{Deserialize, Serialize};
-use typeshare::typeshare;
 
 /// With serde(default), absence is None but explicit null is rejected.
 pub fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -21,7 +20,6 @@ pub enum AnswerValue {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[typeshare]
 #[serde(deny_unknown_fields)]
 pub struct AnswerChoice {
     pub id: String,

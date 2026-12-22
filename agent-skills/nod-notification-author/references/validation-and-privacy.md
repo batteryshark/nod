@@ -2,8 +2,8 @@
 
 ## Submit With An Issuer Token
 
-Use issuer tokens for automations. The token needs write scope for the target
-channel, such as `requests:write` or `requests:write:deploys`.
+Use issuer tokens for automations. A token belongs to one channel and its cards
+land there, whatever `channel_id` they name.
 
 ```bash
 curl -sS -X POST "$NOD_BASE_URL/api/v1/requests" \
@@ -58,7 +58,7 @@ Stdout is one JSON line naming the verified `user_id`, `device_id`, `key_id`,
 from your clock; add `--strict-time` to make that a failure).
 
 `keys.json` holds the principal's device keys, copied from the admin page's
-Devices table or `GET /api/v1/admin/devices` (`signing_key_id`,
+**Signing keys** page or `GET /api/v1/admin/devices` (`signing_key_id`,
 `signing_public_key`) when the device was enrolled, and stored where the Nod
 server cannot write:
 
@@ -79,8 +79,7 @@ run `nod-verify --expect-user <user>` once per decision you intend to count.
 
 Use at least one enrolled client before trusting a new automation:
 
-- TUI: enroll it, keep it connected, and confirm the request appears live.
-- Desktop: confirm the card appears and action buttons behave as expected.
+- macOS: confirm the card appears live and its buttons behave as expected.
 - iOS: confirm foreground sync works. Background or lock-screen delivery needs
   APNs configured.
 
@@ -104,12 +103,7 @@ server/nod-server/scripts/nod-smoke "$NOD_BASE_URL" "$NOD_ADMIN_TOKEN"
 - Use `fields` for short facts, not raw logs.
 - Use `links` for large artifacts, traces, diffs, dashboards, and runbooks.
 
-## Expiry, Dedupe, And Callbacks
+## Expiry And Dedupe
 
 - Add `dedupe_key` for idempotent automation retries.
 - Add `expires_at` when a late answer would be harmful or meaningless.
-- Treat callbacks as unsigned wake-up hints, not as approval evidence or the
-  source of truth. Read or wait for the decision, then run it through
-  `nod-verify` with your pinned keys; act only on exit 0.
-- Keep callback URLs authenticated, stable, and idempotent. Nod may log
-  callback failures but will not undo the decision.

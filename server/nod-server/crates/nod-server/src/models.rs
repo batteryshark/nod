@@ -1,5 +1,3 @@
-mod admin;
-mod attestation;
 mod channel;
 mod delivery;
 mod device;
@@ -8,23 +6,16 @@ mod request;
 mod sync;
 mod user;
 
-pub use admin::{
-    AdminApnsRelaySettings, AdminAppleAppAttestSettings, AdminCounts,
-    AdminDeviceAttestationSettings, AdminSettings, AdminSummary,
-};
-pub use attestation::{
-    DeviceAttestationRecord, DeviceAttestationStatus, DeviceAttestationSummary,
-    FailedDeviceAttestation, VerifiedDeviceAttestation,
-};
 pub use channel::{Channel, CreateChannelRequest};
 pub use delivery::{NotificationDelivery, NotificationDeliveryMode};
 pub use device::{
-    AdminDevice, CurrentUserResponse, Device, DeviceAttestationRequest, DevicePlatform,
-    DeviceSigningKeyRequest, EnrollDeviceRequest, EnrollDeviceResponse,
-    UpdateDevicePreferencesRequest, UpdatePushTokenRequest, UpdateUserDeviceRequest, UserDevice,
+    AdminDevice, CurrentUserResponse, Device, DevicePlatform, DeviceSigningKeyRequest,
+    EnrollDeviceRequest, EnrollDeviceResponse, UpdateDevicePreferencesRequest,
+    UpdatePushTokenRequest, UpdateUserDeviceRequest, UserDevice,
 };
 pub use issuer::{
-    AdminIssuerToken, CreateIssuerTokenRequest, CreateIssuerTokenResponse, IssuerToken,
+    AdminIssuerToken, CreateIssuerTokenRequest, IssuerToken, MoveIssuerTokenRequest,
+    NewIssuerTokenResponse,
 };
 pub use request::{
     CardField, CardLink, CreateDecisionRequest, CreatedDecisionRequest, Decision, DecisionRequest,
@@ -34,7 +25,7 @@ pub use request::{
 pub use sync::SyncEnvelope;
 pub use user::{
     AdminUser, AdminUserSubscriptionUpdate, CreateEnrollmentCodeRequest, CreateUserRequest,
-    EnrollmentCodeResponse, UpdateSubscriptionRequest, UpdateUserRequest,
+    EnrollmentCodeResponse, EnrollmentQr, UpdateSubscriptionRequest, UpdateUserRequest,
     UpdateUserSubscriptionsRequest, User,
 };
 

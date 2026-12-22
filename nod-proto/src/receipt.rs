@@ -17,6 +17,7 @@
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 
 use crate::{
+    card::{card_digest, card_matches, CARD_VERSION},
     decision::{Decision, DecisionSignatureRecord},
     request::{OptionKind, Request, RequestOption},
     signing::{
@@ -54,7 +55,7 @@ pub struct ReceiptVerificationInput<'a> {
     /// The request exactly as returned by the create response
     /// (`CreatedDecisionRequest.request`), i.e. the content the issuer asked for.
     pub request: &'a Request,
-    /// The decision as returned by `/decision`, `/wait`, or the callback body.
+    /// The decision as returned by `/decision` or `/wait`.
     pub decision: &'a Decision,
     pub pinned_keys: &'a [PinnedKey],
     /// The verifier's clock.
@@ -73,6 +74,8 @@ pub struct ReceiptVerificationInput<'a> {
 /// encoder itself; see `docs/signing.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DigestEncoder {
+    /// The stored card text itself, tagged `nod-card-v1`.
+    Card,
     /// Current ordinary digest: structured content plus the salted
     /// `recipients_commitment`, tagged `nod-request-v1`.
     Structured,
@@ -92,6 +95,7 @@ impl DigestEncoder {
     /// Stable encoder name for reports.
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Card => "card",
             Self::Structured => "structured",
             Self::Value => "value",
             Self::LegacyLineSnapshot => "legacy-line-snapshot",
@@ -103,6 +107,7 @@ impl DigestEncoder {
     /// The version tag the encoder prefixes its bytes with.
     pub fn version(self) -> &'static str {
         match self {
+            Self::Card => CARD_VERSION,
             Self::Structured => REQUEST_DIGEST_VERSION,
             Self::Value => VALUE_REQUEST_DIGEST_VERSION,
             Self::LegacyLineSnapshot => LEGACY_LINE_SNAPSHOT_REQUEST_DIGEST_VERSION,
@@ -113,7 +118,7 @@ impl DigestEncoder {
 
     /// Whether the server still issues this encoder for new cards.
     pub fn is_current(self) -> bool {
-        matches!(self, Self::Structured | Self::Value)
+        matches!(self, Self::Card | Self::Structured | Self::Value)
     }
 }
 
@@ -153,6 +158,8 @@ pub enum ReceiptError {
         expected: Vec<String>,
         found: String,
     },
+    #[error("the created request's fields differ from the card text that was signed")]
+    CardContentMismatch,
     #[error("decision has no actor_user_id or actor_device_id")]
     MissingActor,
     #[error("no pinned key for user {user_id:?} with key_id {key_id:?}")]
@@ -382,6 +389,16 @@ fn match_request_digest(
         LEGACY_STRUCTURED_REQUEST_DIGEST_VERSION,
         LEGACY_VALUE_REQUEST_DIGEST_VERSION,
     ];
+    if let Some(text) = &request.card {
+        if card_digest(text) == found {
+            // The caller acts on the readable fields, so they must say what was signed.
+            return if card_matches(request, text) {
+                Ok((found.to_string(), DigestEncoder::Card))
+            } else {
+                Err(ReceiptError::CardContentMismatch)
+            };
+        }
+    }
     let signing = request.signing.as_ref();
     if let Some(signing) = signing {
         if !KNOWN_VERSIONS.contains(&signing.version.as_str()) {
@@ -440,6 +457,7 @@ fn resolve_option(request: &Request, option_id: &str) -> Result<RequestOption, R
         return Ok(RequestOption {
             id: "dismiss".to_string(),
             label: "Dismiss".to_string(),
+            description: None,
             kind: OptionKind::Dismiss,
             style: "default".to_string(),
             requires_text: false,
@@ -502,6 +520,7 @@ mod tests {
                 RequestOption {
                     id: "approve".to_string(),
                     label: "Approve".to_string(),
+                    description: None,
                     kind: OptionKind::Approve,
                     style: "default".to_string(),
                     requires_text: false,
@@ -512,6 +531,7 @@ mod tests {
                 RequestOption {
                     id: "reject".to_string(),
                     label: "Reject".to_string(),
+                    description: None,
                     kind: OptionKind::Reject,
                     style: "default".to_string(),
                     requires_text: false,
@@ -522,7 +542,7 @@ mod tests {
             ],
             request_digest: None,
             signing: None,
-            risk_advice: None,
+            card: None,
         };
         stamp(&mut request);
         request
@@ -678,6 +698,46 @@ mod tests {
             max_clock_skew: None,
             strict_time: false,
         })
+    }
+
+    #[test]
+    fn a_signature_over_the_card_text_verifies_only_with_matching_fields() {
+        let mut request = created_request();
+        let commitment = request
+            .signing
+            .as_ref()
+            .unwrap()
+            .recipients_commitment
+            .clone();
+        let text = crate::card_text(&request, &commitment).unwrap();
+        // Any spelling of the same card is fine: the text is hashed as it is.
+        let text = text.replacen('{', "{ ", 1);
+        request.card = Some(text.clone());
+        assert_eq!(
+            match_request_digest(&request, &card_digest(&text))
+                .unwrap()
+                .1,
+            DigestEncoder::Card
+        );
+        request.title.push('!');
+        assert!(matches!(
+            match_request_digest(&request, &card_digest(&text)),
+            Err(ReceiptError::CardContentMismatch)
+        ));
+        request.card = Some(text.replace("api-gateway", "everything"));
+        assert!(matches!(
+            match_request_digest(&request, &card_digest(&text)),
+            Err(ReceiptError::RequestDigestMismatch { .. })
+        ));
+    }
+
+    /// Frozen: a device signs this digest, so neither prefix nor hash may change.
+    #[test]
+    fn the_card_digest_is_frozen() {
+        assert_eq!(
+            card_digest("{}"),
+            "9f79f2e7f82d6a49c959e6daaf3cbd12b5423cbef0798a6288c10862f408b077"
+        );
     }
 
     #[test]

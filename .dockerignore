@@ -5,11 +5,9 @@
 **/target/
 .git/
 
-# Native Apple client (Swift, not a Cargo member) and JS frontend artifacts.
+# Native Apple client (Swift, not a Cargo member) and JS test artifacts.
 client/nod-apple/
 **/node_modules/
-client/nod-desktop/src-tauri/gen/
-client/nod-desktop/dist/
 
 # Local state, secrets, editor and OS cruft.
 .nod/

@@ -2,8 +2,8 @@ use serde::Serialize;
 
 use crate::{
     models::{
-        AdminDevice, AdminIssuerToken, AdminUser, Channel, CreateIssuerTokenResponse,
-        CreatedDecisionRequest, DecisionRequest, EnrollmentCodeResponse, User, UserDevice,
+        AdminDevice, AdminIssuerToken, AdminUser, Channel, CreatedDecisionRequest, DecisionRequest,
+        EnrollmentCodeResponse, NewIssuerTokenResponse, User, UserDevice,
     },
     views::RequestDecisionView,
 };
@@ -75,7 +75,7 @@ pub(super) struct AdminIssuerTokensResponse {
 }
 
 pub(super) type EnrollmentResponse = EnrollmentCodeResponse;
-pub(super) type IssuerTokenResponse = CreateIssuerTokenResponse;
+pub(super) type IssuerTokenResponse = NewIssuerTokenResponse;
 
 #[derive(Debug, Serialize)]
 pub(super) struct CreateRequestResponse {

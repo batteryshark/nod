@@ -19,7 +19,7 @@ async fn admin_session_login_logout_and_cookie_auth() {
     let app = TestApp::new().await;
 
     let (status, rejected) = app
-        .request(Method::GET, "/api/v1/admin/summary", None, None)
+        .request(Method::GET, "/api/v1/admin/overview", None, None)
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{rejected}");
 
@@ -57,10 +57,10 @@ async fn admin_session_login_logout_and_cookie_auth() {
     let cookie = set_cookie.split(';').next().unwrap().to_string();
 
     let (status, _headers, summary) = app
-        .request_with_cookie(Method::GET, "/api/v1/admin/summary", &cookie, None)
+        .request_with_cookie(Method::GET, "/api/v1/admin/overview", &cookie, None)
         .await;
     assert_eq!(status, StatusCode::OK, "{summary}");
-    assert_eq!(summary["channels"], 1);
+    assert_eq!(summary["channels"].as_array().unwrap().len(), 1);
 
     let (status, headers, logged_out) = app
         .request_with_cookie(Method::DELETE, "/admin/session", &cookie, None)
@@ -119,66 +119,30 @@ async fn admin_session_cookie_is_secure_behind_tls_and_failed_logins_are_delayed
 }
 
 #[tokio::test]
-async fn admin_settings_redacts_secrets() {
+async fn overview_hides_secrets() {
     let app = TestApp::new_with_config(|config| {
         config.retention_days = 14;
-        config.notifications.apns_relay.url = Some("https://relay.example.com".to_string());
-        config.notifications.apns_relay.native_app_id = Some("com.example.NodTests".to_string());
-        config.notifications.apns_relay.tls.client_cert_path =
-            Some("tests/fixtures/relay-tls/client.crt".into());
-        config.notifications.apns_relay.tls.client_key_path =
-            Some("tests/fixtures/relay-tls/client.key".into());
-        config.notifications.apns_relay.tls.ca_cert_path =
-            Some("tests/fixtures/relay-tls/server-ca.crt".into());
-        config.device_attestation.apple_app_attest.team_id = Some("TEAMID".to_string());
-        config.device_attestation.apple_app_attest.bundle_ids = vec![
-            "com.example.Nod".to_string(),
-            "com.example.NodMac".to_string(),
-        ];
+        config.notifications.apns_direct = apns_config();
     })
     .await;
 
     let (status, settings) = app
         .request(
             Method::GET,
-            "/api/v1/admin/settings",
+            "/api/v1/admin/overview",
             Some("admin-test-token"),
             None,
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{settings}");
-    assert_eq!(settings["notification_delivery_mode"], "push");
-    assert_eq!(settings["push_route"], "apns_relay");
+    assert_eq!(settings["push"], true);
     assert_eq!(settings["retention_days"], 14);
     assert!(settings.get("apple_apns").is_none());
-    assert_eq!(settings["apns_relay"]["client_enabled"], true);
-    assert_eq!(settings["apns_relay"]["url"], "https://relay.example.com");
-    assert_eq!(
-        settings["apns_relay"]["native_app_id"],
-        "com.example.NodTests"
-    );
-    assert_eq!(settings["apns_relay"]["client_cert_configured"], true);
-    assert_eq!(settings["apns_relay"]["client_key_configured"], true);
-    assert_eq!(settings["apns_relay"]["ca_cert_configured"], true);
-    assert_eq!(
-        settings["device_attestation"]["apple_app_attest"]["mode"],
-        "report_only"
-    );
-    assert_eq!(
-        settings["device_attestation"]["apple_app_attest"]["team_id_configured"],
-        true
-    );
-    assert_eq!(
-        settings["device_attestation"]["apple_app_attest"]["bundle_ids"],
-        json!(["com.example.Nod", "com.example.NodMac"])
-    );
-    assert_eq!(
-        settings["device_attestation"]["apple_app_attest"]["environment"],
-        "production"
-    );
 
     let text = settings.to_string();
-    assert!(!text.contains("client.key"), "{text}");
+    for secret in ["admin-test-token", "KEYID", ".p8"] {
+        assert!(!text.contains(secret), "{text}");
+    }
 }
 
 #[tokio::test]
@@ -223,16 +187,9 @@ async fn device_responses_report_websocket_delivery_without_push_route() {
 }
 
 #[tokio::test]
-async fn device_responses_hide_apns_relay_route_behind_push_delivery() {
+async fn a_device_reports_push_only_once_registered_for_the_configured_app() {
     let app = TestApp::new_with_config(|config| {
-        config.notifications.apns_relay.url = Some("https://relay.example.com".to_string());
-        config.notifications.apns_relay.native_app_id = Some("com.example.NodTests".to_string());
-        config.notifications.apns_relay.tls.client_cert_path =
-            Some("tests/fixtures/relay-tls/client.crt".into());
-        config.notifications.apns_relay.tls.client_key_path =
-            Some("tests/fixtures/relay-tls/client.key".into());
-        config.notifications.apns_relay.tls.ca_cert_path =
-            Some("tests/fixtures/relay-tls/server-ca.crt".into());
+        config.notifications.apns_direct = apns_config();
     })
     .await;
 
@@ -260,7 +217,6 @@ async fn device_responses_hide_apns_relay_route_behind_push_delivery() {
         .request(Method::GET, "/api/v1/users/me", Some(&device_token), None)
         .await;
     assert_eq!(me["notification_delivery"]["mode"], "push");
-    assert!(me["push_route"].is_null(), "{me}");
 }
 
 #[tokio::test]
@@ -274,7 +230,7 @@ async fn admin_lists_hide_secrets_and_token_revocation_blocks_use() {
             Some("admin-test-token"),
             Some(json!({
                 "name": "agent",
-                "scopes": ["requests:write", "requests:read"]
+                "channel_id": "default"
             })),
         )
         .await;
@@ -454,16 +410,8 @@ async fn admin_can_manage_subscriptions_on_users() {
             .iter()
             .filter(|channel| channel["subscribed"] == true)
             .count(),
-        1
-    );
-    assert_eq!(
-        subscriptions["channels"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|channel| channel["id"] == "alerts")
-            .unwrap()["subscribed"],
-        false
+        2,
+        "the owner belongs to every channel they make"
     );
 
     let (status, updated) = app
@@ -563,4 +511,18 @@ async fn admin_can_manage_users_and_enroll_devices_to_users() {
         .await;
     assert_eq!(status, StatusCode::OK, "{channels}");
     assert_eq!(channels["channels"][0]["subscribed"], true);
+}
+
+pub(crate) fn apns_config() -> nod_server::config::ApnsDirectConfig {
+    use p256::pkcs8::{EncodePrivateKey, LineEnding};
+    let path = std::env::temp_dir().join(format!("nod-test-{}.p8", uuid::Uuid::new_v4()));
+    let key = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+    std::fs::write(&path, key.to_pkcs8_pem(LineEnding::LF).unwrap()).unwrap();
+    nod_server::config::ApnsDirectConfig {
+        bundle_id: Some("com.example.NodTests".to_string()),
+        team_id: Some("TEAMID".to_string()),
+        key_id: Some("KEYID".to_string()),
+        private_key_path: Some(path),
+        environment: None,
+    }
 }

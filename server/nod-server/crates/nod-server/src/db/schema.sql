@@ -1,31 +1,5 @@
 PRAGMA foreign_keys = ON;
 
-CREATE TABLE IF NOT EXISTS integration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS request_origins (
-    request_id TEXT PRIMARY KEY REFERENCES requests(id) ON DELETE CASCADE,
-    session TEXT NOT NULL, directory TEXT NOT NULL, reference TEXT
-);
--- Deliberately no request FK: retention must not erase recovery evidence or obligations.
-CREATE TABLE IF NOT EXISTS lifecycle_events (
-    seq INTEGER PRIMARY KEY AUTOINCREMENT,
-    event_id TEXT NOT NULL UNIQUE, request_id TEXT NOT NULL, channel_id TEXT NOT NULL,
-    revision INTEGER NOT NULL CHECK(revision>0), kind TEXT NOT NULL, occurred_at TEXT NOT NULL,
-    subject TEXT NOT NULL, envelope_json TEXT NOT NULL, private_detail_json TEXT NOT NULL,
-    published_at TEXT, stream_seq INTEGER, attempts INTEGER NOT NULL DEFAULT 0,
-    next_attempt_at TEXT NOT NULL, lease_token TEXT, lease_until TEXT, last_error TEXT,
-    UNIQUE(request_id,revision)
-);
-CREATE INDEX IF NOT EXISTS lifecycle_due ON lifecycle_events(published_at,next_attempt_at,seq);
-CREATE TABLE IF NOT EXISTS callback_deliveries (
-    delivery_id TEXT PRIMARY KEY, event_id TEXT NOT NULL UNIQUE REFERENCES lifecycle_events(event_id),
-    request_id TEXT NOT NULL, request_revision INTEGER NOT NULL,
-    url TEXT NOT NULL, payload_json TEXT NOT NULL, state TEXT NOT NULL,
-    attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT NOT NULL,
-    lease_token TEXT, lease_until TEXT, delivered_at TEXT, last_status INTEGER,
-    last_error TEXT, updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS callback_due ON callback_deliveries(state,next_attempt_at);
-
 CREATE TABLE IF NOT EXISTS channels (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -70,36 +44,38 @@ CREATE TABLE IF NOT EXISTS devices (
 CREATE INDEX IF NOT EXISTS idx_devices_user_id
 ON devices(user_id);
 
-CREATE TABLE IF NOT EXISTS device_attestations (
-    device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
-    provider TEXT NOT NULL,
-    status TEXT NOT NULL,
-    key_id TEXT,
-    team_id TEXT,
-    bundle_id TEXT,
-    environment TEXT,
-    public_key TEXT,
-    counter INTEGER,
-    receipt_hash TEXT,
-    verified_at TEXT,
-    failure_reason TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (device_id, provider)
-);
-
-CREATE INDEX IF NOT EXISTS idx_device_attestations_status
-ON device_attestations(status, provider);
-
 CREATE TABLE IF NOT EXISTS issuer_tokens (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     token_hash TEXT NOT NULL UNIQUE,
+    channel_id TEXT,
     scopes_json TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    revoked_at TEXT,
-    advisor_signal TEXT,
-    advisor_note TEXT
+    last_used_at TEXT,
+    revoked_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS refused_cards (
+    id TEXT PRIMARY KEY,
+    same TEXT NOT NULL UNIQUE,
+    issuer_token_id TEXT REFERENCES issuer_tokens(id),
+    channel_id TEXT,
+    title TEXT,
+    reason TEXT NOT NULL,
+    error TEXT NOT NULL,
+    times INTEGER NOT NULL,
+    first_at TEXT NOT NULL,
+    last_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS passkeys (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    public_key TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    sign_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS user_enrollment_codes (
@@ -149,9 +125,8 @@ CREATE TABLE IF NOT EXISTS requests (
     decision_resolution TEXT NOT NULL DEFAULT 'shared',
     recipient_salt TEXT NOT NULL DEFAULT '',
     explicit_recipients INTEGER NOT NULL DEFAULT 0,
-    revision INTEGER NOT NULL DEFAULT 0,
-    risk_advice_json TEXT,
-    created_by_issuer_token_id TEXT REFERENCES issuer_tokens(id)
+    created_by_issuer_token_id TEXT REFERENCES issuer_tokens(id),
+    card TEXT
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_requests_pending_dedupe
@@ -178,6 +153,7 @@ CREATE TABLE IF NOT EXISTS request_options (
     destructive INTEGER NOT NULL DEFAULT 0,
     foreground INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
+    description TEXT,
     PRIMARY KEY (request_id, option_id)
 );
 

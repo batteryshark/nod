@@ -174,111 +174,14 @@ async fn idempotency_survives_resolution_and_rejects_changed_content() {
     assert_eq!(count, 1);
 }
 
-#[tokio::test]
-async fn callbacks_reject_disallowed_origins_and_credentials() {
-    let app = TestApp::new_with_config(|config| {
-        config.callback_allowed_origins = Some(vec!["https://allowed.example".to_string()])
-    })
-    .await;
-    for url in [
-        "https://other.example/callback",
-        "https://allowed.example.evil.test/callback",
-        "http://allowed.example/callback",
-        "https://user:secret@allowed.example/callback",
-    ] {
-        let (status, _) = app
-            .request(
-                Method::POST,
-                "/api/v1/requests",
-                ADMIN,
-                Some(json!({"title":"Callback", "callback_url":url})),
-            )
-            .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{url}");
-    }
-    create(
-        &app,
-        json!({"title":"Allowed", "callback_url":"https://allowed.example/callback?key=secret"}),
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn callback_latency_is_not_part_of_decision_acknowledgement() {
-    use axum::{routing::post, Router};
-    use std::time::Duration;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let (seen, received) = tokio::sync::oneshot::channel();
-    let seen = std::sync::Arc::new(tokio::sync::Mutex::new(Some(seen)));
-    let route = Router::new().route(
-        "/slow",
-        post(move || {
-            let seen = seen.clone();
-            async move {
-                if let Some(seen) = seen.lock().await.take() {
-                    let _ = seen.send(());
-                }
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                StatusCode::OK
-            }
-        }),
-    );
-    let server = tokio::spawn(async move { axum::serve(listener, route).await.unwrap() });
-    let app = TestApp::new().await;
-    let (_, token) = app.enroll_device("Decide", "linux").await;
-    let id = create(
-        &app,
-        json!({"title":"Slow callback", "callback_url":format!("http://{address}/slow")}),
-    )
-    .await;
-    let (status, body) = tokio::time::timeout(
-        Duration::from_millis(500),
-        app.decide(&token, &id, "dismiss", json!({})),
-    )
-    .await
-    .expect("decision must not wait for callback");
-    assert_eq!(status, StatusCode::OK, "{body}");
-    tokio::time::timeout(Duration::from_secs(1), received)
-        .await
-        .unwrap()
-        .unwrap();
-    server.abort();
-}
-
-#[tokio::test]
-async fn activity_is_admin_only_and_reports_durable_push_jobs() {
-    let app = TestApp::new().await;
-    let (id, token) = app.enroll_device("Push", "ios").await;
-    app.request(
-        Method::PUT,
-        "/api/v1/devices/me/push-token",
-        Some(&token),
-        Some(json!({"provider":"apple_apns","token":"token","native_app_id":"test.bundle"})),
-    )
-    .await;
-    let request = create(&app, json!({"title":"Trace push"})).await;
-    let (status, activity) = app
-        .request(Method::GET, "/api/v1/admin/activity", ADMIN, None)
-        .await;
-    assert_eq!(status, StatusCode::OK, "{activity}");
-    assert_eq!(activity["deliveries"][0]["request_id"], request);
-    assert_eq!(activity["deliveries"][0]["device_id"], id);
-    assert_eq!(activity["audit"]["healthy"], true);
-    let (status, _) = app
-        .request(Method::GET, "/api/v1/admin/activity", Some(&token), None)
-        .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-}
-
 #[test]
 fn readme_json_example_matches_the_issuer_contract() {
     let readme = include_str!("../../../../../../README.md");
     let example = readme
-        .split("```json")
+        .split("-d '")
         .nth(1)
-        .expect("README JSON example")
-        .split("```")
+        .expect("README curl example")
+        .split("'\n")
         .next()
         .unwrap();
     serde_json::from_str::<nod_proto::CreateDecisionRequest>(example)
@@ -329,4 +232,20 @@ async fn notification_preferences_are_per_device_and_never_hide_inbox_content() 
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_new_card_asking_for_a_callback_is_refused_not_silently_accepted() {
+    let app = TestApp::new().await;
+    let card = json!({"title":"Call me","callback_url":"https://agent.example/done"});
+    let (status, body) = app
+        .request(
+            Method::POST,
+            "/api/v1/requests",
+            Some("admin-test-token"),
+            Some(card),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["message"].as_str().unwrap().contains("/decision"));
 }

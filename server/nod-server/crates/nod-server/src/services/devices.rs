@@ -1,10 +1,10 @@
 use serde_json::json;
 
 use crate::{
-    db, device_attestation,
+    db,
     error::ApiError,
     models::{
-        Device, DeviceAttestationRecord, EnrollDeviceRequest, EnrollDeviceResponse,
+        Device, EnrollDeviceRequest, EnrollDeviceResponse, NotificationDelivery,
         UpdateDevicePreferencesRequest, UpdatePushTokenRequest, UpdateSubscriptionRequest,
         UpdateUserDeviceRequest, UserDevice,
     },
@@ -14,33 +14,18 @@ use crate::{
 
 pub(crate) async fn enroll(
     state: &AppState,
-    mut request: EnrollDeviceRequest,
+    request: EnrollDeviceRequest,
 ) -> Result<EnrollDeviceResponse, ApiError> {
-    let attestation = device_attestation::verify_enrollment_attestation(
-        &state.config.device_attestation.apple_app_attest,
-        &request,
-    );
-    apply_attested_native_app_id(&mut request, attestation.as_ref());
-    let mut response =
-        db::enroll_device(&state.pool, request, state.notification_delivery.clone()).await?;
+    let mut response = db::enroll_device(
+        &state.pool,
+        request,
+        NotificationDelivery {
+            mode: state.push.mode(),
+        },
+    )
+    .await?;
     response.notification_delivery =
         state.delivery_for_device(&db::get_device(&state.pool, &response.device_id).await?);
-    if let Some(attestation) = attestation {
-        match db::record_device_attestation(&state.pool, &response.device_id, attestation).await {
-            Ok(()) => {
-                response.devices =
-                    db::list_user_devices(&state.pool, &response.user_id, &response.device_id)
-                        .await?;
-            }
-            Err(err) => {
-                tracing::error!(
-                    error = %err,
-                    device_id = %response.device_id,
-                    "failed to record device attestation"
-                );
-            }
-        }
-    }
     state
         .audit
         .record(
@@ -182,21 +167,4 @@ pub(crate) async fn clear_channel(
         json!({ "device_id": device.id, "channel_id": channel_id }),
     ));
     Ok(())
-}
-
-fn apply_attested_native_app_id(
-    request: &mut EnrollDeviceRequest,
-    attestation: Option<&DeviceAttestationRecord>,
-) {
-    if request
-        .native_app_id
-        .as_deref()
-        .map(str::trim)
-        .is_some_and(|value| !value.is_empty())
-    {
-        return;
-    }
-    request.native_app_id = attestation
-        .and_then(|record| record.bundle_id.as_ref())
-        .cloned();
 }

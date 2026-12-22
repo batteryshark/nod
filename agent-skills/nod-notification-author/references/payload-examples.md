@@ -66,7 +66,7 @@ These examples are request bodies for `POST /api/v1/requests`.
   "body_markdown": "The nightly build completed and checksums were uploaded. No decision is required.",
   "fields": [
     { "label": "Build", "value": "2026-06-10.42" },
-    { "label": "Artifacts", "value": "server, tui, desktop" }
+    { "label": "Artifacts", "value": "server, nod-verify, Mac app" }
   ],
   "links": [
     { "label": "Artifacts", "url": "https://example.com/builds/2026-06-10.42" }

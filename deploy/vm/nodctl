@@ -7,7 +7,7 @@
 #   list                       channels, issuers and devices, with card counts
 #   delete-channel ID          delete a channel and the cards kept in it
 #   new-channel ID NAME        create a channel and subscribe every user to it
-#   new-issuer NAME [CHANNEL]  create an issuer, limited to CHANNEL if given; prints its token once, here only
+#   new-issuer NAME CHANNEL    create an issuer for CHANNEL; prints its token once, here only
 #   revoke-issuer NAME         revoke the active issuer(s) with this exact name
 #   revoke-device NAME         revoke the active device(s) with this exact name
 #   tunnel | tunnel off        start the cloudflared connector for PUBLIC_NAME (asks for the token) or stop it
@@ -108,10 +108,9 @@ elif cmd == 'new-channel':
             print('subscribed user', u.get('name', u['id']))
     print('created channel', cid)
 elif cmd == 'new-issuer':
-    # Nod enforces the channel in a scope. Without one, the issuer may post to every channel.
-    scopes = ['requests:write:' + args[1], 'requests:read:' + args[1]] if len(args) > 1 else []
-    r = api('POST', '/api/v1/admin/issuer-tokens', {'name': args[0], 'scopes': scopes})
-    print('issuer %s (%s), scopes %s' % (args[0], r['id'], ','.join(r.get('scopes', []))))
+    # A token belongs to one channel; Nod files its cards there whatever the card names.
+    r = api('POST', '/api/v1/admin/issuer-tokens', {'name': args[0], 'channel_id': args[1]})
+    print('issuer %s (%s), channel %s' % (args[0], r['id'], args[1]))
     print('token (shown once; put it only where this caller runs):', r['token'])
 PY
 }
@@ -134,6 +133,8 @@ write_env() {
     else
         { grep -vE '^NOD_(APNS_|NATS_|TOWER_|CALLBACK_ALLOWED_ORIGINS=)' $LIVE_ENV; echo 'NOD_CALLBACK_ALLOWED_ORIGINS='; } > /etc/nod/nod.env
     fi
+    # The admin panel is on its own port; pairing links must name the one phones can reach.
+    echo "NOD_PUBLIC_URL=https://$NOD_NAME" >> /etc/nod/nod.env
     chmod 600 /etc/nod/nod.env
     echo "$mode" > /etc/nod/mode
     chmod 644 /etc/nod/mode
@@ -284,7 +285,7 @@ case ${1:-status} in
         c=$(py channel-cards "$2"); [ "$c" != missing ] || die "No channel $2."
         confirm "Delete channel $2 and its $c kept cards?"; py delete-channel "$2" ;;
     new-channel) [ -n "${3:-}" ] || die "usage: nodctl new-channel ID NAME"; py new-channel "$2" "$3" ;;
-    new-issuer) [ -n "${2:-}" ] || die "usage: nodctl new-issuer NAME [CHANNEL]"; shift; py new-issuer "$@" ;;
+    new-issuer) [ -n "${3:-}" ] || die "usage: nodctl new-issuer NAME CHANNEL"; shift; py new-issuer "$@" ;;
     revoke-issuer) [ -n "${2:-}" ] || die "usage: nodctl revoke-issuer NAME"
         confirm "Revoke $(py count issuer "$2") active issuer(s) named $2?"; py revoke issuer "$2" ;;
     revoke-device) [ -n "${2:-}" ] || die "usage: nodctl revoke-device NAME"

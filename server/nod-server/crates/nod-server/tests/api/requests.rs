@@ -99,7 +99,6 @@ async fn user_can_manage_own_registered_devices() {
 async fn admin_can_delete_channel_and_related_request_history() {
     let app = TestApp::new().await;
     let (_device_id, device_token) = app.enroll_device("Phone", "ios").await;
-    let issuer_token = app.issuer_token().await;
 
     let (status, channel) = app
         .request(
@@ -114,6 +113,7 @@ async fn admin_can_delete_channel_and_related_request_history() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{channel}");
+    let issuer_token = app.issuer_token_for("accidental").await;
 
     let (status, created) = app
         .request(

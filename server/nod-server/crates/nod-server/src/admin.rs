@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use axum::{
     extract::State,
     http::{header, HeaderMap, Uri},
@@ -10,16 +8,17 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{auth, error::ApiError, state::AppState};
+use crate::{
+    auth,
+    error::ApiError,
+    passkey::{self, Assertion, Purpose},
+    state::AppState,
+};
 
 /// Baked into the binary so a downloaded release runs with no asset files on disk.
 const ADMIN_HTML: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../assets/admin.html"
-));
-const ADMIN_EMOJI: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../assets/admin-emoji-data.json"
 ));
 
 #[derive(Debug, Deserialize)]
@@ -64,19 +63,6 @@ pub(crate) async fn admin_page() -> Result<Response, ApiError> {
 // Hash the trusted template's inline script so release and live-development
 // assets share the same policy without permitting injected inline scripts.
 fn admin_html_response(html: String) -> Response {
-    // Data is bundled with the executable; no runtime CDN or extra CSP origin.
-    let html = html.replace("\"__NOD_EMOJI_DATA__\"", ADMIN_EMOJI.trim());
-    let notices = concat!(
-        include_str!("../../../assets/admin-emoji-NOTICE.txt"),
-        "\n\n",
-        include_str!("../../../assets/admin-emoji-LICENSE.txt"),
-        "\n\n",
-        include_str!("../../../assets/admin-emoji-UNICODE-LICENSE.txt")
-    );
-    let html = html.replace(
-        "__NOD_EMOJI_NOTICES__",
-        &notices.replace('&', "&amp;").replace('<', "&lt;"),
-    );
     let hashes = html
         .split("<script>")
         .skip(1)
@@ -102,28 +88,58 @@ fn admin_html_response(html: String) -> Response {
         .into_response()
 }
 
-/// Flat delay on a failed login so online guessing of the admin token is
-/// bounded per connection without any per-IP state.
-const FAILED_LOGIN_DELAY: Duration = Duration::from_millis(500);
-
 pub(crate) async fn create_admin_session(
     State(state): State<AppState>,
     headers: HeaderMap,
     uri: Uri,
     Json(req): Json<AdminSessionRequest>,
 ) -> Result<Response, ApiError> {
-    if !auth::admin_token_matches(req.token.trim(), state.config.admin_token()) {
-        tokio::time::sleep(FAILED_LOGIN_DELAY).await;
-        return Err(ApiError::Forbidden);
-    }
+    auth::check_admin_token(&req.token, state.config.admin_token()).await?;
+    Ok(start_session(&state, &headers, &uri, "token").await)
+}
 
-    let secure = auth::request_over_tls(&headers, &uri);
+pub(crate) async fn create_passkey_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+    Json(assertion): Json<Assertion>,
+) -> Result<Response, ApiError> {
+    passkey::verify(&state, &assertion, Purpose::SignIn).await?;
+    Ok(start_session(&state, &headers, &uri, "passkey").await)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ChallengeRequest {
+    purpose: Purpose,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ChallengeResponse {
+    challenge: String,
+    /// The registered passkeys' IDs, which the browser needs to find its own.
+    passkeys: Vec<String>,
+}
+
+pub(crate) async fn create_challenge(
+    State(state): State<AppState>,
+    Json(req): Json<ChallengeRequest>,
+) -> Result<Json<ChallengeResponse>, ApiError> {
+    Ok(Json(ChallengeResponse {
+        challenge: state.challenges.issue(req.purpose),
+        passkeys: passkey::ids(&state.pool).await?,
+    }))
+}
+
+async fn start_session(state: &AppState, headers: &HeaderMap, uri: &Uri, method: &str) -> Response {
+    let entry = serde_json::json!({ "method": method });
+    state.audit.record("admin.signed_in", &entry).await;
+    let secure = auth::request_over_tls(headers, uri);
     let cookie = auth::create_admin_session_cookie(state.config.admin_token(), secure);
-    Ok((
+    (
         [(header::SET_COOKIE, cookie)],
         Json(AdminSessionResponse::ok()),
     )
-        .into_response())
+        .into_response()
 }
 
 pub(crate) async fn delete_admin_session() -> Response {

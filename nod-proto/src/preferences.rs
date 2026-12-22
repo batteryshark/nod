@@ -1,16 +1,13 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use typeshare::typeshare;
 
 /// Per-device alert controls. These never hide requests from the inbox or
 /// change the immutable content a decision signature covers.
-#[typeshare]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DeviceNotificationPreferences {
     pub hide_content: bool,
     pub muted_channels: Vec<String>,
-    #[typeshare(serialized_as = "Option<String>")]
     pub snoozed_until: Option<DateTime<Utc>>,
 }
 

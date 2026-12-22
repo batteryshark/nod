@@ -135,7 +135,7 @@ async fn run_smoke(base_url: &str, admin_token: &str) {
         Method::POST,
         "/api/v1/admin/issuer-tokens",
         admin_token,
-        Some(json!({ "name": format!("smoke-{suffix}"), "scopes": ["requests:write", "requests:read"] })),
+        Some(json!({ "name": format!("smoke-{suffix}"), "channel_id": channel_id })),
     )
     .await;
     let issuer_token = issuer["token"].as_str().expect("issuer token").to_string();
@@ -272,6 +272,8 @@ async fn run_smoke(base_url: &str, admin_token: &str) {
         &issuer_token,
         Some(json!({
             "channel_id": channel_id,
+            // The owner joins every new channel; keep the smoke card off their phone.
+            "recipients": [user_id, watcher_user_id],
             "title": "Smoke: approve this request",
             "summary": "End-to-end smoke check",
             "options": [
@@ -499,8 +501,9 @@ async fn run_smoke(base_url: &str, admin_token: &str) {
         format!("/api/v1/admin/devices/{watcher_device_id}"),
         format!("/api/v1/admin/users/{user_id}"),
         format!("/api/v1/admin/users/{watcher_user_id}"),
-        format!("/api/v1/admin/channels/{channel_id}"),
+        // Before the channel: deleting that would remove its tokens too.
         format!("/api/v1/admin/issuer-tokens/{issuer_token_id}"),
+        format!("/api/v1/admin/channels/{channel_id}"),
     ] {
         api(&http, base_url, Method::DELETE, &path, admin_token, None).await;
     }

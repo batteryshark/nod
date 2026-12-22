@@ -8,11 +8,9 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use typeshare::typeshare;
 
 use crate::decision::{Decision, UserDecision};
 
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardField {
     pub label: String,
@@ -21,14 +19,12 @@ pub struct CardField {
     pub style: Option<String>,
 }
 
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardLink {
     pub label: String,
     pub url: String,
 }
 
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OptionKind {
@@ -42,6 +38,11 @@ pub enum OptionKind {
 }
 
 impl OptionKind {
+    /// Grants something, so the answer counts only with a device's signature.
+    pub fn grants(&self) -> bool {
+        matches!(self, Self::Approve | Self::ApproveWithText)
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Approve => "approve",
@@ -69,11 +70,13 @@ impl From<&str> for OptionKind {
     }
 }
 
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestOption {
     pub id: String,
     pub label: String,
+    /// One line under the label, for a choice that needs explaining.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub kind: OptionKind,
     #[serde(default = "default_option_style")]
     pub style: String,
@@ -91,7 +94,6 @@ fn default_option_style() -> String {
     "default".to_string()
 }
 
-#[typeshare]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RequestNotification {
@@ -103,7 +105,6 @@ pub struct RequestNotification {
     pub body: Option<String>,
 }
 
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RequestStatus {
@@ -124,7 +125,6 @@ impl From<&str> for RequestStatus {
     }
 }
 
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DecisionResolution {
@@ -152,36 +152,12 @@ impl From<&str> for DecisionResolution {
 
 // --- Wire request DTOs -------------------------------------------------------
 
-#[typeshare]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RiskLevel {
-    High,
-    Medium,
-    Low,
-}
-
-/// Display-only server advice. Not issuer input or part of the signed request.
-#[typeshare]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RiskAdvice {
-    pub level: RiskLevel,
-    pub reason: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub history: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context: Option<String>,
-}
-
 /// A Nod decision request as it appears on the wire. The server projects its
 /// internal model into this shape; clients deserialize it directly. Unknown
 /// fields are ignored, so a newer server can add wire fields without breaking
 /// already-shipped clients.
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub risk_advice: Option<RiskAdvice>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -211,15 +187,11 @@ pub struct Request {
     #[serde(default)]
     pub dedupe_key: Option<String>,
     #[serde(default)]
-    #[typeshare(serialized_as = "Option<String>")]
     pub expires_at: Option<DateTime<Utc>>,
     pub status: RequestStatus,
-    #[typeshare(serialized_as = "String")]
     pub created_at: DateTime<Utc>,
-    #[typeshare(serialized_as = "String")]
     pub updated_at: DateTime<Utc>,
     #[serde(default)]
-    #[typeshare(serialized_as = "Option<String>")]
     pub resolved_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub decision: Option<Decision>,
@@ -232,11 +204,13 @@ pub struct Request {
     pub request_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signing: Option<RequestSigningContext>,
+    /// The card as the one string a device signs; see [`crate::card`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<String>,
 }
 
 /// Content verification for a recipient-private request projection. The opaque
 /// commitment binds hidden recipients without revealing their identities.
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestSigningContext {
     pub version: String,
@@ -318,9 +292,11 @@ impl Request {
         self.decisions.clear();
         self.callback_url = None;
         self.request_digest = None;
+        self.card = None;
         self.options = vec![RequestOption {
             id: "__nod_value_open".into(),
             label: "Open in app".into(),
+            description: None,
             kind: OptionKind::Custom,
             style: "default".into(),
             requires_text: false,

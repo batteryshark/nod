@@ -1,5 +1,4 @@
 use axum::{
-    extract::DefaultBodyLimit,
     routing::{delete, get, post, put},
     Json, Router,
 };
@@ -8,31 +7,26 @@ use tower_http::cors::{Any, CorsLayer};
 use self::responses::HealthResponse;
 use crate::{admin, state::AppState};
 
-mod activity;
 mod admin_endpoints;
 mod device_endpoints;
-mod integration_events;
+mod panel;
 mod requests;
 mod responses;
 mod sync_socket;
 
 pub fn router(state: AppState) -> Router {
     Router::new()
-        .route("/api/v1/integrations/events", get(integration_events::list))
-        .route(
-            "/api/v1/integrations/events/{event_id}",
-            get(integration_events::detail),
-        )
-        .route(
-            "/api/v1/integrations/requests/{request_id}/origin",
-            post(integration_events::bind_origin),
-        )
         .route("/admin", get(admin::admin_page))
         .route("/admin/", get(admin::admin_page))
         .route(
             "/admin/session",
             post(admin::create_admin_session).delete(admin::delete_admin_session),
         )
+        .route(
+            "/admin/session/passkey",
+            post(admin::create_passkey_session),
+        )
+        .route("/admin/challenge", post(admin::create_challenge))
         .route("/health", get(health))
         .route("/api/v1/channels", get(device_endpoints::list_channels))
         .route(
@@ -79,25 +73,31 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/api/v1/admin/issuer-tokens/{token_id}",
-            delete(admin_endpoints::revoke_admin_issuer_token),
+            put(admin_endpoints::move_admin_issuer_token)
+                .delete(admin_endpoints::revoke_admin_issuer_token),
         )
         .route(
-            "/api/v1/admin/issuer-tokens/{token_id}/advisor-note",
-            get(admin_endpoints::get_issuer_note)
-                .put(admin_endpoints::put_issuer_note)
-                .delete(admin_endpoints::delete_issuer_note)
-                .layer(DefaultBodyLimit::max(4096)),
+            "/api/v1/admin/issuer-tokens/{token_id}/replace",
+            post(admin_endpoints::replace_admin_issuer_token),
+        )
+        .route(
+            "/api/v1/admin/issuer-tokens/{token_id}/restore",
+            post(admin_endpoints::restore_admin_issuer_token),
+        )
+        .route(
+            "/api/v1/admin/passkeys",
+            post(admin_endpoints::create_passkey),
+        )
+        .route(
+            "/api/v1/admin/passkeys/{passkey_id}",
+            delete(admin_endpoints::delete_passkey),
         )
         .route(
             "/api/v1/admin/test-requests",
             post(admin_endpoints::create_admin_test_request),
         )
-        .route("/api/v1/admin/activity", get(activity::activity))
-        .route("/api/v1/admin/summary", get(admin_endpoints::admin_summary))
-        .route(
-            "/api/v1/admin/settings",
-            get(admin_endpoints::admin_settings),
-        )
+        .route("/api/v1/admin/overview", get(panel::overview))
+        .route("/api/v1/admin/cards", get(panel::cards))
         .route("/api/v1/enroll", post(device_endpoints::enroll_device))
         .route("/api/v1/users/me", get(device_endpoints::current_user))
         .route(

@@ -60,6 +60,17 @@ pub fn admin_token_matches(token: &str, admin_token: &str) -> bool {
     constant_time_eq(token.as_bytes(), admin_token.as_bytes())
 }
 
+/// Flat delay on a wrong token so guessing it is slow, without any per-IP state.
+const WRONG_TOKEN_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
+
+pub async fn check_admin_token(token: &str, admin_token: &str) -> Result<(), ApiError> {
+    if admin_token_matches(token.trim(), admin_token) {
+        return Ok(());
+    }
+    tokio::time::sleep(WRONG_TOKEN_DELAY).await;
+    Err(ApiError::Forbidden)
+}
+
 /// `secure` adds the `Secure` attribute. It is set when the login arrived over
 /// TLS (directly or via `X-Forwarded-Proto: https`); plain-HTTP LAN installs
 /// would otherwise never see the cookie again.
@@ -164,7 +175,7 @@ pub async fn require_device(headers: &HeaderMap, pool: &SqlitePool) -> Result<De
 pub fn require_request_write(principal: &Principal, channel_id: &str) -> Result<(), ApiError> {
     match principal {
         Principal::Admin => Ok(()),
-        Principal::Issuer(token) if has_request_scope(token, "write", channel_id) => Ok(()),
+        Principal::Issuer(token) if token_reaches(token, "write", channel_id) => Ok(()),
         _ => Err(ApiError::Forbidden),
     }
 }
@@ -172,7 +183,7 @@ pub fn require_request_write(principal: &Principal, channel_id: &str) -> Result<
 pub fn require_request_read(principal: &Principal, channel_id: &str) -> Result<(), ApiError> {
     match principal {
         Principal::Admin => Ok(()),
-        Principal::Issuer(token) if has_request_scope(token, "read", channel_id) => Ok(()),
+        Principal::Issuer(token) if token_reaches(token, "read", channel_id) => Ok(()),
         Principal::Device(_) => Ok(()),
         _ => Err(ApiError::Forbidden),
     }
@@ -181,12 +192,17 @@ pub fn require_request_read(principal: &Principal, channel_id: &str) -> Result<(
 pub fn require_request_cancel(principal: &Principal, channel_id: &str) -> Result<(), ApiError> {
     match principal {
         Principal::Admin => Ok(()),
-        Principal::Issuer(token) if has_request_scope(token, "cancel", channel_id) => Ok(()),
+        Principal::Issuer(token) if token_reaches(token, "cancel", channel_id) => Ok(()),
         _ => Err(ApiError::Forbidden),
     }
 }
 
-fn has_request_scope(token: &IssuerToken, operation: &str, channel_id: &str) -> bool {
+/// A token belongs to one channel and may send to it and read it. One from
+/// before that rule has no channel yet and keeps the scopes it was made with.
+fn token_reaches(token: &IssuerToken, operation: &str, channel_id: &str) -> bool {
+    if let Some(own) = &token.channel_id {
+        return own == channel_id;
+    }
     let channel_scope = format!("requests:{operation}:{channel_id}");
     let any_channel_scope = format!("requests:*:{channel_id}");
     token.scopes.iter().any(|scope| {
@@ -246,25 +262,44 @@ pub async fn find_issuer_token_by_hash(
 ) -> Result<Option<IssuerToken>, ApiError> {
     let row = sqlx::query(
         r#"
-        SELECT id, name, scopes_json, created_at
+        SELECT id, channel_id, scopes_json, revoked_at, last_used_at
         FROM issuer_tokens
-        WHERE token_hash = ? AND revoked_at IS NULL
+        WHERE token_hash = ?
         "#,
     )
     .bind(hash)
     .fetch_optional(pool)
     .await?;
+    let Some(row) = row else { return Ok(None) };
+    let id: String = row.get("id");
+    touch_issuer_token(pool, &id, row.get("last_used_at")).await?;
+    if row.get::<Option<String>, _>("revoked_at").is_some() {
+        return Ok(None);
+    }
+    Ok(Some(IssuerToken {
+        id,
+        channel_id: row.get("channel_id"),
+        scopes: serde_json::from_str(row.get("scopes_json"))?,
+    }))
+}
 
-    row.map(|row| {
-        let scopes_json: String = row.get("scopes_json");
-        Ok(IssuerToken {
-            id: row.get("id"),
-            name: row.get("name"),
-            scopes: serde_json::from_str(&scopes_json)?,
-            created_at: parse_time(row.get("created_at"))?,
-        })
-    })
-    .transpose()
+/// Also for a removed token: the admin page shows which ones still try.
+async fn touch_issuer_token(
+    pool: &SqlitePool,
+    id: &str,
+    last_used_at: Option<String>,
+) -> Result<(), ApiError> {
+    let recent = (Utc::now() - chrono::Duration::seconds(60))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    if last_used_at.is_some_and(|at| at > recent) {
+        return Ok(());
+    }
+    sqlx::query("UPDATE issuer_tokens SET last_used_at = ? WHERE id = ?")
+        .bind(crate::db::now_string())
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 async fn touch_device(pool: &SqlitePool, device: &Device) -> Result<(), ApiError> {
