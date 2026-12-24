@@ -7,6 +7,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import { chromium } from "playwright";
 
 const target = new URL("../../../target/debug/", import.meta.url).pathname, SERVER = process.env.NOD_SERVER || target + "nod-server", VERIFY = process.env.NOD_VERIFY || target + "nod-verify";
@@ -90,6 +91,8 @@ async function device(port, platform, size, extra = {}) {
   await page.getByRole("heading", { name: /^All cards/ }).waitFor();
   return { page, errors, test: async (q = "") => (await fetch(base + "/test" + q)).json(), shot: (name) => process.env.SHOTS && page.screenshot({ path: `${process.env.SHOTS}/${name}.png` }) };
 }
+// Waits until it is so: a busy machine takes longer to show a change.
+const soon = async (look, want) => { let got; for (let i = 0; i < 100; i++) { got = await look(); if (isDeepStrictEqual(got, want)) return; await new Promise((r) => setTimeout(r, 50)); } assert.deepEqual(got, want); };
 const answered = async (id) => { for (let i = 0; i < 50; i++) { const d = await decision(id); if (d.status !== "pending") return d; await new Promise((r) => setTimeout(r, 50)); } throw new Error("still pending"); };
 
 test("on a phone: rich approval, mixed answers, signed only when it approves or rejects", async () => {
@@ -99,8 +102,7 @@ test("on a phone: rich approval, mixed answers, signed only when it approves or 
   const alert = await card({ title: "Backup failed on apps", body_markdown: "Yesterday's copy is still good. To see why:\n\n```\nsudo journalctl -u home-backups-apps -n 20\n```" }, backups);
   await card({ title: "Price drop: Harbor Lights, $29.99 to $14.99", body_markdown: "50% off until January 4." }, games);
   await page.getByText("Price drop").waitFor();                      // arrived by itself
-  await page.waitForTimeout(300);
-  assert.equal((await look()).badge, 4);
+  await soon(async () => (await look()).badge, 4);
   await shot("phone-list");
 
   // The approval shows everything, and its own signed text is what is on screen.
@@ -164,14 +166,14 @@ test("on a phone: rich approval, mixed answers, signed only when it approves or 
   const pick = async (name) => { await page.getByRole("button", { name: /choose a channel/ }).click(); await page.locator(".menu .channel", { hasText: name }).click(); };
   await pick("Backups"); await page.getByText("Nothing needs you.").waitFor();
   // Handled cards stay folded away until asked for.
-  assert.equal(await page.locator(".row").count(), 0); await shot("phone-folded");
-  await page.getByRole("button", { name: "Handled" }).click(); assert.equal(await page.locator(".row").count(), 1);
-  await page.getByRole("button", { name: "Handled" }).click(); assert.equal(await page.locator(".row").count(), 0);
+  await soon(() => page.locator(".row").count(), 0); await shot("phone-folded");
+  await page.getByRole("button", { name: "Handled" }).click(); await soon(() => page.locator(".row").count(), 1);
+  await page.getByRole("button", { name: "Handled" }).click(); await soon(() => page.locator(".row").count(), 0);
   await page.getByRole("button", { name: /choose a channel/ }).click(); await page.waitForTimeout(100); await shot("phone-channels");
   await page.locator(".menu .channel", { hasText: "All cards" }).click();
   await page.getByRole("button", { name: "Clear all" }).click();
   await page.getByText("Nothing needs you.").waitFor();
-  assert.equal((await look()).badge, 0);
+  await soon(async () => (await look()).badge, 0);
   assert.deepEqual(errors, []);
 });
 
@@ -226,12 +228,11 @@ test("on a Mac: list beside the card, search, settings, disconnect", async () =>
   assert.match(refusal.signature.signing_payload, new RegExp("option_kind:reject_with_text\\n[^]*text_sha256:" + createHash("sha256").update("Split it in two").digest("hex")));
   const no = await asked("Refuse without a note", texts, "Reject"); assert.equal(no.option_id, "reject"); assert.ok(!no.text); assert.equal(no.signature.verified, true);
 
-  await page.locator(".rail .channel", { hasText: "Backups" }).click(); assert.equal(await page.locator(".list .row").count(), 0); await shot("mac-folded");
+  await page.locator(".rail .channel", { hasText: "Backups" }).click(); await soon(() => page.locator(".list .row").count(), 0); await shot("mac-folded");
   await page.locator(".rail .channel", { hasText: "All cards" }).click();
   await page.getByRole("button", { name: "Search" }).click();
   await page.getByPlaceholder("Search all cards").pressSequentially("merge rel");
-  await page.waitForTimeout(500);
-  assert.equal(await page.locator(".list .row").count(), 1);
+  await soon(() => page.locator(".list .row").count(), 1);
   assert.equal(await page.getByPlaceholder("Search all cards").inputValue(), "merge rel");
   await page.getByRole("button", { name: "Done" }).click();
 
@@ -239,13 +240,13 @@ test("on a Mac: list beside the card, search, settings, disconnect", async () =>
   await page.getByRole("combobox", { name: "Backups" }).selectOption("quiet"); await page.waitForTimeout(200);
   await page.getByRole("button", { name: "1 hour" }).click();
   await page.getByText(/Paused until/).waitFor(); await shot("mac-settings");
-  const me = (await api("GET", "/api/v1/admin/devices")).devices.find((d) => d.name === "Studio Mac");
-  assert.deepEqual(me.notification_preferences.muted_channels, ["backups"]); assert.ok(me.notification_preferences.snoozed_until);
-  await page.getByRole("combobox", { name: "Default" }).selectOption("off"); await page.waitForTimeout(300);
-  assert.equal(await page.locator(".rail .channel", { hasText: "Default" }).count(), 0);
+  const mine = async () => (await api("GET", "/api/v1/admin/devices")).devices.find((d) => d.name === "Studio Mac").notification_preferences;
+  await soon(async () => { const now = await mine(); return [now.muted_channels, !!now.snoozed_until]; }, [["backups"], true]);
+  await page.getByRole("combobox", { name: "Default" }).selectOption("off");
+  await soon(() => page.locator(".rail .channel", { hasText: "Default" }).count(), 0);
   await page.getByRole("combobox", { name: "Default" }).selectOption("on"); await page.locator(".rail .channel", { hasText: "Default" }).waitFor();
   await page.getByRole("button", { name: "Disconnect" }).click(); await page.getByRole("button", { name: "Tap again to disconnect" }).click();
   await page.getByRole("heading", { name: "Pair this device" }).waitFor();
-  assert.ok(!(await api("GET", "/api/v1/admin/devices")).devices.some((d) => d.name === "Studio Mac" && !d.revoked_at));
+  await soon(async () => (await api("GET", "/api/v1/admin/devices")).devices.some((d) => d.name === "Studio Mac" && !d.revoked_at), false);
   assert.deepEqual(errors, []);
 });
