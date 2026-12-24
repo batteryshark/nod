@@ -26,9 +26,9 @@ CI runs these and compiles both Apple apps.
 
 ## Cutting it
 
-`scripts/cut-release VERSION` runs the checks, stamps the version, commits, tags and pushes, waits for the draft release,
-then builds the notarized Mac app and adds it with its checksum. `--help` lists the options for a dry run, TestFlight and
-publishing.
+`scripts/cut-release VERSION` runs the checks, stamps the version, commits, builds the notarized Mac app, tags and pushes,
+waits for the draft release, then adds the Mac app with its checksum. If it stops, run it again: it carries on. `--help` lists
+the options for a dry run, TestFlight and publishing.
 
 Then open every download link on the draft once, check one file with `shasum -c SHA256SUMS`, and publish.
 

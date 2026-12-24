@@ -136,8 +136,10 @@ if [[ "$dry_run" == true ]]; then
   exit 0
 fi
 
-[[ -z "$(git rev-parse -q --verify "refs/tags/${tag_name}")" ]] \
-  || die "tag already exists: ${tag_name}"
+# A tag on this very commit means an earlier run stopped halfway: carry on from there.
+tag_commit="$(git rev-parse -q --verify "refs/tags/${tag_name}^{commit}" || true)"
+[[ -z "$tag_commit" || "$tag_commit" == "$(git rev-parse HEAD)" ]] \
+  || die "tag already exists on another commit: ${tag_name}"
 
 current_branch="$(git branch --show-current)"
 if [[ "$allow_non_main" != true && "$current_branch" != "main" ]]; then
@@ -169,6 +171,10 @@ if (!pattern.test(cargo)) {
   throw new Error("could not find [workspace.package] version in Cargo.toml");
 }
 fs.writeFileSync(cargoPath, cargo.replace(pattern, `$1${version}$2`));
+
+const applePath = "client/nod-apple/Nod.xcodeproj/project.pbxproj";
+const apple = fs.readFileSync(applePath, "utf8");
+fs.writeFileSync(applePath, apple.replace(/MARKETING_VERSION = [^;]+;/g, `MARKETING_VERSION = ${version};`));
 NODE
   cargo metadata --format-version 1 >/dev/null
 }
@@ -233,19 +239,21 @@ run_release_gate() {
   server/nod-server/scripts/nod-smoke
 }
 
-commit_and_tag() {
+commit_release() {
   info "Committing release prep"
   git add \
     Cargo.toml \
     Cargo.lock \
     CHANGELOG.md \
+    client/nod-apple/Nod.xcodeproj/project.pbxproj \
     "$release_notes_path"
 
   git diff --cached --quiet || git commit -m "Prepare Nod ${tag_name} release"
-  git tag -a "$tag_name" -m "Nod ${version}"
 }
 
-push_tag() {
+tag_and_push() {
+  [[ -n "$tag_commit" ]] || git tag -a "$tag_name" -m "Nod ${version}"
+
   if [[ "$push_release" != true ]]; then
     echo
     echo "Local release commit and tag are ready. Push manually with:"
@@ -259,28 +267,54 @@ push_tag() {
   git push origin "$tag_name"
 }
 
+# GitHub sometimes has no Mac free and cancels those builds, so ask again for whatever didn't finish.
 wait_for_release() {
   command -v gh >/dev/null || die "gh is required for local release uploads"
 
-  info "Waiting for the GitHub draft release"
-  for _ in {1..90}; do
-    if gh release view "$tag_name" >/dev/null 2>&1; then
-      return
-    fi
+  info "Waiting for GitHub to build the rest"
+  local run result broken retries=0
+  for _ in {1..480}; do
+    run="" result=""
+    read -r run result < <(gh run list --workflow release.yml --branch "$tag_name" --limit 1 \
+      --json databaseId,conclusion --jq '.[] | "\(.databaseId) \(.conclusion)"') || true
+    case "$result" in
+      success)
+        gh release view "$tag_name" >/dev/null || die "GitHub finished without making the draft release"
+        return
+        ;;
+      failure|cancelled|timed_out)
+        broken="$(gh run view "$run" --json jobs --jq '[.jobs[] | select(.conclusion == "failure") | .name] | join(", ")')" || broken=""
+        [[ -z "$broken" || "$retries" -eq 0 ]] || die "these builds failed twice: ${broken}. See: gh run view ${run} --log-failed"
+        [[ "$retries" -lt 12 ]] || die "GitHub didn't finish the builds after ${retries} more tries"
+        retries=$((retries + 1))
+        echo "Asking GitHub again for: ${broken:-builds no machine picked up}"
+        gh run rerun "$run" --failed || true
+        ;;
+    esac
     sleep 30
   done
 
   die "timed out waiting for GitHub release ${tag_name}"
 }
 
-upload_macos_dmg() {
+# Before the tag: once that is public, a certificate or notary problem would leave half a release.
+build_macos_dmg() {
   [[ "$build_macos" == true ]] || return 0
+
+  dmg_path="client/nod-apple/build/release/Nod-${version}.dmg"
+  if [[ -f "$dmg_path" && "$(cat "${dmg_path}.commit" 2>/dev/null)" == "$(git rev-parse HEAD)" ]]; then
+    info "The macOS DMG of this commit is already built"
+    return
+  fi
 
   info "Building notarized macOS DMG"
   NOD_MAC_BUILD_NUMBER="$build_number" client/nod-apple/scripts/release-macos "$version"
-
-  local dmg_path="client/nod-apple/build/release/Nod-${version}.dmg"
   [[ -f "$dmg_path" ]] || die "macOS release script did not produce ${dmg_path}"
+  git rev-parse HEAD > "${dmg_path}.commit"
+}
+
+upload_macos_dmg() {
+  [[ "$build_macos" == true && "$push_release" == true ]] || return 0
 
   wait_for_release
 
@@ -317,19 +351,23 @@ publish_if_requested() {
   gh release edit "$tag_name" --draft=false --latest
 }
 
-stamp_versions
-write_release_notes
-update_changelog
+if [[ -z "$tag_commit" ]]; then
+  stamp_versions
+  write_release_notes
+  update_changelog
 
-if [[ "$run_checks" == true ]]; then
-  run_release_gate
-else
-  echo
-  echo "Skipping local release checks by request."
+  if [[ "$run_checks" == true ]]; then
+    run_release_gate
+  else
+    echo
+    echo "Skipping local release checks by request."
+  fi
+
+  commit_release
 fi
 
-commit_and_tag
-push_tag
+build_macos_dmg
+tag_and_push
 upload_macos_dmg
 upload_ios_testflight
 publish_if_requested

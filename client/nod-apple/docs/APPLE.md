@@ -28,7 +28,7 @@ One-time setup:
 Then each release is one command:
 
 ```bash
-scripts/release-macos 2.0.0
+scripts/release-macos 2.0.1
 ```
 
 It rebuilds the app, signs inside-out with the hardened runtime,
@@ -84,7 +84,7 @@ scripts/testflight-ios --external
 The script also accepts these optional overrides:
 
 ```bash
-export NOD_MARKETING_VERSION="2.0.0"
+export NOD_MARKETING_VERSION="2.0.1"
 export NOD_BUILD_NUMBER="202605271715"
 export NOD_IOS_BUNDLE_ID="com.batteryshark.Boop"
 ```
