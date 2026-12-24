@@ -40,7 +40,7 @@ svg { width:20px; height:20px; flex:none; fill:none; stroke:currentColor; stroke
 .ic:hover, .row:hover { background:var(--hover); }
 .act { color:var(--accent); font-weight:600; min-height:28px; } .act + .act { margin-left:16px; }
 .sec { display:flex; justify-content:space-between; align-items:center; min-height:28px; margin:14px 0 4px; color:var(--soft); font-size:.86em; font-weight:600; }
-.sec h2 { font-size:inherit; font-weight:inherit; }
+.sec h2 { font-size:inherit; font-weight:inherit; } .fold { display:flex; align-items:center; gap:2px; min-height:28px; } .fold svg { width:18px; height:18px; transition:transform .15s; } .fold[aria-expanded=false] svg { transform:rotate(-90deg); }
 .note { color:var(--soft); font-size:.9em; padding:6px 0; } .note.bad, .bad { color:var(--bad); } .good { color:var(--good); } .soft { color:var(--soft); }
 .empty { padding:44px 10px; text-align:center; color:var(--soft); }
 
@@ -64,7 +64,7 @@ article p, .md, dd, pre { -webkit-user-select:text; user-select:text; cursor:tex
 .md blockquote { background:var(--raise); border-radius:10px; padding:10px 14px; color:var(--soft); }
 .md code { font-family:ui-monospace,SFMono-Regular,Menlo,"Noto Sans Mono",monospace; font-size:.88em; } .md :not(pre) > code { background:var(--raise); border-radius:5px; padding:.1em .35em; }
 article img { display:block; max-width:100%; max-height:420px; border-radius:12px; margin:12px 0; background:var(--raise); } .picture { display:block; margin:12px 0; }
-.code { display:flex; align-items:flex-start; gap:12px; background:var(--raise); border-radius:10px; padding:10px 12px; } .code pre { flex:1; min-width:0; overflow-x:auto; font-size:.95em; line-height:1.5; }
+.code { display:flex; align-items:flex-start; gap:12px; background:var(--raise); border-radius:10px; padding:10px 12px; } .code pre { flex:1; min-width:0; white-space:pre-wrap; overflow-wrap:anywhere; font-size:.95em; line-height:1.5; }
 .table { overflow-x:auto; } table { border-collapse:collapse; font-size:.94em; } th, td { text-align:left; vertical-align:top; padding:6px 18px 6px 0; } th { color:var(--soft); font-weight:600; } tbody tr { box-shadow:0 -1px 0 var(--line); }
 dl { background:var(--raise); border-radius:12px; padding:5px 14px; margin:16px 0; } dl div { display:flex; gap:14px; padding:7px 0; } dt { flex:0 0 clamp(76px,28%,150px); color:var(--soft); overflow-wrap:anywhere; } dd { flex:1; min-width:0; overflow-wrap:anywhere; }
 .links { display:flex; flex-wrap:wrap; gap:8px; margin:14px 0; }
