@@ -138,6 +138,7 @@ put_back() {
     cp -a "$from/etc/nod.env" "$from/etc/ports.sh" /etc/nod/
     cp -a "$from/Caddyfile" /etc/caddy/Caddyfile
     cp -a "$from/nftables.conf" /etc/nftables.conf
+    systemctl reset-failed nftables caddy nod || true  # else systemd refuses a sixth start within ten seconds
     systemctl restart nftables caddy
     systemctl start nod
     rm -f $KEPT/last
