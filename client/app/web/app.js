@@ -21,6 +21,7 @@ let shell = {};                                        // what the shell said at
 let data = { cards: [], channels: [], device: null, at: null };
 let page = "list", open = null, only = null;           // which screen, which card, which channel
 let picking = false;                                   // the channel list is open over the cards
+let past = false;                                      // Handled is unfolded; it starts folded each time
 let find = null, found = [];                           // search text and what the server found
 let link = null, trouble = "", offline = false, offlineTimer = null;
 const draft = {};                                      // card id -> { option, text }: a half-written answer
@@ -57,6 +58,8 @@ function read(request) {
 }
 const cards = () => { const known = new Map([...found, ...data.cards].map((r) => [r.id, r])); return [...known.values()].map(read); };
 const shown = () => (find ? found.map(read) : data.cards.map(read)).filter((c) => !only || c.channel_id === only);
+/* What the list has on screen, top to bottom. A search looks through handled cards too. */
+const listed = () => { const s = shown(); return [...s.filter(asks), ...s.filter(alerts), ...(past || find ? s.filter((c) => !waiting(c)) : [])]; };
 const waiting = (c) => c.status === "pending";
 const asks = (c) => waiting(c) && (c.options.length > 0 || c.answer_field);
 const alerts = (c) => waiting(c) && !asks(c);
@@ -156,7 +159,7 @@ function channelList() {
   return [{ id: null, name: "All cards" }, ...data.channels.filter((c) => c.subscribed)].map((c) =>
     btn([c.id ? emoji(c.id, true) : h("span", { class: "em" }, ICON.all()), h("span", {}, c.name), due(c.id) > 0 && h("i", {}, due(c.id))], () => {
       only = c.id; picking = false;
-      if (wide() && page !== "settings") { open = (next() || shown()[0])?.id || null; page = "card"; }
+      if (wide() && page !== "settings") { open = listed()[0]?.id || null; page = "card"; }
       draw();
     }, "channel", { "aria-current": only === c.id && page !== "settings" ? "true" : null }));
 }
@@ -179,7 +182,7 @@ function listPane() {
       b.length > 0 && [section("Alerts", b.length > 1 && act("Clear all", () => b.forEach((c) => answer(c, { id: "dismiss" })))), b.map((c) => h("div", { class: "row alert", "aria-current": mark(c) },
         btn([emoji(c.channel_id), h("span", { class: "open" }, h("b", {}, c.title), facts(c))], () => show(c.id), "open lead"), btn(ICON.tick(), () => answer(c, { id: "dismiss" }), "tick", { "aria-label": `Clear ${c.title}`, disabled: busy.has(c.id) })))],
       !a.length && !b.length && h("p", { class: "empty" }, find ? (done.length ? "" : "No cards match.") : data.at ? "Nothing needs you." : "Loading…"),
-      done.length > 0 && [section("Handled"), done.map((c) => { const [word, tint] = outcome(c); return btn([emoji(c.channel_id), h("b", {}, c.title), h("span", { class: "out " + tint }, word)], () => show(c.id), "row done", { "aria-current": mark(c) }); })]));
+      done.length > 0 && [find ? section("Handled") : h("div", { class: "sec" }, h("h2", {}, btn(["Handled", ICON.down()], () => { past = !past; draw(); }, "fold", { "aria-expanded": String(past) }))), (past || find) && done.map((c) => { const [word, tint] = outcome(c); return btn([emoji(c.channel_id), h("b", {}, c.title), h("span", { class: "out " + tint }, word)], () => show(c.id), "row done", { "aria-current": mark(c) }); })]));
 }
 
 const near = (url) => { const at = new URL(url).hostname; return at === host().split(":")[0] || at.endsWith(".ts.net"); };
@@ -200,7 +203,7 @@ const ui = {
 function cardPane() {
   const c = cards().find((x) => x.id === open);
   const back = !wide() && iconBtn("back", "Back", () => { page = "list"; draw(); });
-  if (!c) return h("section", { class: "pane card" }, h("header", {}, back), h("p", { class: "empty" }, open ? "This card is no longer here." : "Nothing needs you."));
+  if (!c) return h("section", { class: "pane card" }, h("header", {}, back), h("p", { class: "empty" }, open ? "This card is no longer here." : ""));
   const repeats = !c.body_markdown || c.body_markdown.split("\n")[0].trim().startsWith(c.summary);
   return h("section", { class: "pane card" },
     h("header", {}, back, facts(c, true)),
@@ -333,7 +336,7 @@ function draw() {
   const root = document.getElementById("app"), was = document.activeElement, focus = was?.dataset?.key, at = focus && was.selectionStart, end = focus && was.selectionEnd;
   const scrolls = Object.fromEntries([...document.querySelectorAll("[data-scroll]")].map((el) => [el.dataset.scroll, el.scrollTop]));
   if (!shell.paired) page = "pair";
-  if (wide() && page === "list" || open && !cards().some((c) => c.id === open) && data.at && page === "card" && wide()) { open = (next() || shown()[0])?.id || null; page = "card"; }
+  if (wide() && page === "list" || open && !cards().some((c) => c.id === open) && data.at && page === "card" && wide()) { open = listed()[0]?.id || null; page = "card"; }
   const main = page === "pair" ? pairPane() : page === "settings" ? settingsPane() : page === "card" ? cardPane() : null;
   root.className = page === "pair" ? "one" : rail() ? "two three" : wide() ? "two" : "one";
   root.replaceChildren(...(page === "pair" ? [main] : rail() ? [railPane(), listPane(), main] : wide() ? [listPane(), main] : [main || listPane()]));
@@ -348,7 +351,7 @@ addEventListener("keydown", (e) => {
   if (e.key === "Escape" && picking) { picking = false; return draw(); }
   if (e.key === "Escape" && !wide() && page !== "list" && shell.paired) { page = "list"; draw(); }
   if ((e.key !== "ArrowDown" && e.key !== "ArrowUp") || !wide() || page !== "card") return;
-  const s = shown(), order = [...s.filter(asks), ...s.filter(alerts), ...s.filter((c) => !waiting(c))].map((c) => c.id), to = order[order.indexOf(open) + (e.key === "ArrowDown" ? 1 : -1)];
+  const order = listed().map((c) => c.id), to = order[order.indexOf(open) + (e.key === "ArrowDown" ? 1 : -1)];
   if (to) { e.preventDefault(); show(to); document.querySelector("[aria-current=true]")?.scrollIntoView({ block: "nearest" }); }
 });
 let shape = String([wide(), rail()]);

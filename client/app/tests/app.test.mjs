@@ -161,7 +161,11 @@ test("on a phone: rich approval, mixed answers, signed only when it grants", asy
   assert.equal((await answered(alert.request_id)).decision.option_id, "dismiss");
   await page.locator(".said", { hasText: "Cleared" }).waitFor(); await page.getByRole("button", { name: "Back" }).click();
   const pick = async (name) => { await page.getByRole("button", { name: /choose a channel/ }).click(); await page.locator(".menu .channel", { hasText: name }).click(); };
-  await pick("Backups"); await page.getByText("Nothing needs you.").waitFor(); assert.equal(await page.locator(".row").count(), 1);
+  await pick("Backups"); await page.getByText("Nothing needs you.").waitFor();
+  // Handled cards stay folded away until asked for.
+  assert.equal(await page.locator(".row").count(), 0); await shot("phone-folded");
+  await page.getByRole("button", { name: "Handled" }).click(); assert.equal(await page.locator(".row").count(), 1);
+  await page.getByRole("button", { name: "Handled" }).click(); assert.equal(await page.locator(".row").count(), 0);
   await page.getByRole("button", { name: /choose a channel/ }).click(); await page.waitForTimeout(100); await shot("phone-channels");
   await page.locator(".menu .channel", { hasText: "All cards" }).click();
   await page.getByRole("button", { name: "Clear all" }).click();
@@ -172,9 +176,10 @@ test("on a phone: rich approval, mixed answers, signed only when it grants", asy
 
 test("card text can't run code, and a tampered card can't be answered", async () => {
   const { page, errors } = await device(18933, "ios", { width: 390, height: 844 });
-  await card({ title: "<img src=x onerror=alert(1)>", body_markdown: "<script>window.hit = 1</script>\n\n[x](javascript:window.hit=1) ![p](http://plain.example/a.png) ![q](https://tracker.example/pixel.png)", options: yesNo });
+  await card({ title: "<img src=x onerror=alert(1)>", body_markdown: "<script>window.hit = 1</script>\n\n[x](javascript:window.hit=1) ![p](http://plain.example/a.png) ![q](https://tracker.example/pixel.png)\n\n```\nsudo long " + "x".repeat(300) + "\n```", options: yesNo });
   await page.getByText("<img src=x onerror=alert(1)>").click();
   assert.equal(await page.evaluate(() => window.hit), undefined);
+  assert.ok(await page.locator(".code pre").evaluate((box) => box.scrollWidth <= box.clientWidth), "a long line of code wraps");
   assert.equal(await page.locator("article img, article a").count(), 0);
   assert.ok(await page.getByText("Load picture from tracker.example").isVisible());
   await page.route("**/shell/api", async (route) => {
@@ -202,7 +207,7 @@ test("on a Mac: list beside the card, search, settings, disconnect", async () =>
   await page.getByText("Something else").click(); await page.getByPlaceholder("Type your answer").fill("Keep the one with sound"); await page.getByRole("button", { name: "Send" }).click();
   assert.equal((await answered(question.request_id)).decision.text, "Keep the one with sound");
 
-  await page.locator(".rail .channel", { hasText: "Backups" }).click(); assert.equal(await page.locator(".list .row").count(), 1);
+  await page.locator(".rail .channel", { hasText: "Backups" }).click(); assert.equal(await page.locator(".list .row").count(), 0); await shot("mac-folded");
   await page.locator(".rail .channel", { hasText: "All cards" }).click();
   await page.getByRole("button", { name: "Search" }).click();
   await page.getByPlaceholder("Search all cards").pressSequentially("merge rel");
