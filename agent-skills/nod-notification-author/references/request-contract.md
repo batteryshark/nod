@@ -83,7 +83,8 @@ Option fields:
   `reject_with_text`, `dismiss`, `open`, `custom`.
 - `style`: `recommended` marks the choice you would pick. Mark at most one.
 - `requires_text`: optional boolean. Nod forces this to `true` for
-  `approve_with_text` and `reject_with_text`.
+  `approve_with_text` and `reject_with_text`. A person can always add a note to a
+  plain `approve` or `reject`, so you don't need either to get one.
 - `text_placeholder`: optional prompt shown by clients for text options.
 - `destructive`: optional client hint for dangerous actions.
 - `foreground`: optional client hint for options that should open the app.

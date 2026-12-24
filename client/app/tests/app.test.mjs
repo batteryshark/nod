@@ -207,6 +207,20 @@ test("on a Mac: list beside the card, search, settings, disconnect", async () =>
   await page.getByText("Something else").click(); await page.getByPlaceholder("Type your answer").fill("Keep the one with sound"); await page.getByRole("button", { name: "Send" }).click();
   assert.equal((await answered(question.request_id)).decision.text, "Keep the one with sound");
 
+  // Approve and Reject stay side by side whichever way they were asked for, and either can carry a note or none.
+  const asked = async (title, options, press, note) => {
+    const made = await card({ title, options }); await page.getByRole("button", { name: title }).first().click();
+    assert.equal(await page.locator("footer.two .btn").count(), 2); assert.equal(await page.locator(".choices").count(), 0);
+    if (note) { await page.getByRole("button", { name: "Add a note" }).click(); await page.getByPlaceholder("Sent with whichever you pick").fill(note); await shot("mac-note"); }
+    await page.getByRole("button", { name: press, exact: true }).click();
+    return (await answered(made.request_id)).decision;
+  };
+  const texts = [{ id: "approve", label: "Approve", kind: "approve" }, { id: "reject", label: "Reject", kind: "reject_with_text", destructive: true }];
+  const yes = await asked("Merge with a note", yesNo, "Approve", "Watch the backups tonight");
+  assert.equal(yes.text, "Watch the backups tonight"); assert.equal(yes.signature.verified, true);
+  assert.equal((await asked("Refuse with a note", texts, "Reject", "Split it in two")).text, "Split it in two");
+  const no = await asked("Refuse in one tap", texts, "Reject"); assert.equal(no.option_id, "reject"); assert.ok(!no.text);
+
   await page.locator(".rail .channel", { hasText: "Backups" }).click(); assert.equal(await page.locator(".list .row").count(), 0); await shot("mac-folded");
   await page.locator(".rail .channel", { hasText: "All cards" }).click();
   await page.getByRole("button", { name: "Search" }).click();

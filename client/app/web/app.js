@@ -24,7 +24,7 @@ let picking = false;                                   // the channel list is op
 let past = false;                                      // Handled is unfolded; it starts folded each time
 let find = null, found = [];                           // search text and what the server found
 let link = null, trouble = "", offline = false, offlineTimer = null;
-const draft = {};                                      // card id -> { option, text }: a half-written answer
+const draft = {};                                      // card id -> { option, text }: a half-written answer, or with no option a note for any of them
 const busy = new Set(), pictures = new Set();
 let unread = null;                                     // a card opened from its alert before it was loaded
 let armed = null;                                      // a destructive answer waiting for its second tap
@@ -218,21 +218,27 @@ function cardPane() {
       rows(c))),
     footer(c));
 }
-/* A lone Approve and Reject sit at the bottom, under the thumb. Every other choice is a row with room for its
-   description or a reply. */
+/* A lone Approve and Reject sit at the bottom, under the thumb, and either can carry a note. Every other choice is a
+   row with room for its description or a reply. */
 function split(c) {
   const plain = (o) => !o.requires_text && !o.description;
   if (c.options.length === 1 && plain(c.options[0])) return { bar: c.options, rest: [] };
-  const yes = c.options.filter((o) => o.kind === "approve" && plain(o)), no = c.options.filter((o) => o.kind === "reject" && plain(o));
+  // "With text" beside its plain twin is a choice of its own. Alone, it is the button, and the note is its text.
+  const pick = (kind) => { const some = c.options.filter((o) => o.kind === kind && plain(o)); return some.length ? some : c.options.filter((o) => o.kind === kind + "_with_text" && !o.description); };
+  const yes = pick("approve"), no = pick("reject");
   const bar = [...(no.length === 1 ? no : []), ...(yes.length === 1 ? yes : [])];
   return { bar, rest: c.options.filter((o) => !bar.includes(o)) };
 }
 const can = (c) => waiting(c) && !c.broken && !c.answer_field;
 function choose(c, o) {
   if (o.destructive && !grants(o) && !refuses(o) && armed !== c.id + o.id) { armed = c.id + o.id; draw(); return; }
-  answer(c, o, draft[c.id]?.option === o.id ? draft[c.id].text : null);
+  const d = draft[c.id];
+  answer(c, o, d && (!d.option || d.option === o.id) ? d.text.trim() : null);
 }
 const label = (c, o) => (armed === c.id + o.id ? `Tap again: ${o.label}` : o.label);
+function write(c, option) { draft[c.id] = draft[c.id] && draft[c.id].option === option ? undefined : { option, text: "" }; draw(); document.querySelector("[data-key=reply]")?.focus(); }
+const reply = (c, hint, typed) => h("textarea", { rows: 2, placeholder: hint, "aria-label": hint, "data-key": "reply",
+  oninput: (e) => { draft[c.id].text = e.target.value; e.target.style.height = "auto"; e.target.style.height = e.target.scrollHeight + "px"; typed?.(e.target); } }, draft[c.id].text);
 function rows(c) {
   if (!can(c)) return null;
   const { rest } = split(c), d = draft[c.id];
@@ -240,10 +246,9 @@ function rows(c) {
     const writing = o.requires_text && d?.option === o.id;
     return h("div", { class: "choice" + (refuses(o) || o.destructive ? " no" : "") },
       btn([h("span", {}, h("b", {}, label(c, o)), o.style === "recommended" && h("i", {}, "Recommended"), o.description && h("small", {}, o.description)), grants(o) && key()],
-        () => { if (!o.requires_text) return choose(c, o); draft[c.id] = writing ? undefined : { option: o.id, text: "" }; draw(); document.querySelector("[data-key=reply]")?.focus(); },
+        () => { if (!o.requires_text) return choose(c, o); write(c, o.id); },
         "pick", { disabled: busy.has(c.id), "aria-expanded": o.requires_text ? String(!!writing) : null }),
-      writing && h("div", { class: "say" }, h("textarea", { rows: 2, placeholder: o.text_placeholder || "Type your answer", "aria-label": o.text_placeholder || "Your answer", "data-key": "reply",
-        oninput: (e) => { d.text = e.target.value; e.target.style.height = "auto"; e.target.style.height = e.target.scrollHeight + "px"; e.target.nextSibling.disabled = !d.text.trim(); } }, d.text),
+      writing && h("div", { class: "say" }, reply(c, o.text_placeholder || "Type your answer", (box) => (box.nextSibling.disabled = !d.text.trim())),
         btn("Send", () => choose(c, o), "act", { disabled: !d.text.trim() || busy.has(c.id) })));
   }));
 }
@@ -256,9 +261,10 @@ function footer(c) {
   if (c.broken) return null;
   if (c.answer_field) return h("footer", {}, h("p", { class: "note" }, "This version of Nod can't answer this kind of card."));
   if (!c.options.length) return h("footer", {}, btn("Clear", () => answer(c, { id: "dismiss" }), "btn wide", { disabled: busy.has(c.id) }));
-  const { bar, rest } = split(c);
+  const { bar, rest } = split(c), noting = draft[c.id] && !draft[c.id].option;
   return h("footer", { class: bar.length > 1 ? "two" : bar.length ? null : "bare" },
     rest.length > 0 && btn(bar.length ? `${rest.length} more ${rest.length > 1 ? "choices" : "choice"} below` : `See ${rest.length} choices`, () => document.querySelector(".choices").scrollIntoView({ block: "end", behavior: "smooth" }), "act more", { hidden: true }),
+    bar.some((o) => grants(o) || refuses(o)) && h("div", { class: "say" }, noting ? [reply(c, "Sent with whichever you pick"), act("Remove", () => write(c, null))] : act("Add a note", () => write(c, null))),
     bar.map((o) =>
     btn([grants(o) && key(), label(c, o)], () => choose(c, o), "btn wide" + (grants(o) ? " main" : refuses(o) || o.destructive ? " no" : ""), { disabled: busy.has(c.id) })));
 }

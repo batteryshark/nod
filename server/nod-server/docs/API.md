@@ -285,7 +285,8 @@ verified user, device, key and option. Act only on exit 0.
 
 Text-capable options (`requires_text` and `*_with_text` kinds) display a text
 input; text remains optional in the existing protocol. Clients should label it
-optional. An implicit `dismiss` is valid only when the request has no options.
+optional. A plain `approve` or `reject` may carry text too, and an approval's
+signature covers it. An implicit `dismiss` is valid only when the request has no options.
 
 ## Per-device alert controls
 
