@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Prepare a release: put VERSION (X.Y.Z) in the server and the apps, and start its notes and changelog entry.
+# Edit the notes, commit it all and open a pull request. Merging it publishes the release (.github/workflows/release.yml).
+#
+#   scripts/prepare-release VERSION
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+version="${1:-}"
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "usage: scripts/prepare-release X.Y.Z" >&2; exit 2; }
+tag="v$version" notes="docs/release-notes/v$version.md"
+[[ -z "$(git ls-remote origin "refs/tags/$tag")" ]] || { echo "error: $tag is already released" >&2; exit 1; }
+
+python3 - "$version" <<'PY'
+import datetime, pathlib, re, sys
+version = sys.argv[1]
+
+def edit(path, pattern, text, count=0):
+    file = pathlib.Path(path)
+    new, found = re.subn(pattern, text, file.read_text(), count=count)
+    if not found:
+        sys.exit(f"error: {path}: nothing matches {pattern}")
+    file.write_text(new)
+
+edit("Cargo.toml", r'(\[workspace\.package\]\nversion = ")[^"]+', rf"\g<1>{version}")
+# The packages without a source are ours.
+edit("Cargo.lock", r'(\[\[package\]\]\nname = "[^"]+"\nversion = ")[^"]+(?="\n(?!source))', rf"\g<1>{version}")
+edit("client/nod-apple/Nod.xcodeproj/project.pbxproj", r"MARKETING_VERSION = [^;]+;", f"MARKETING_VERSION = {version};")
+if f"## v{version} " not in pathlib.Path("CHANGELOG.md").read_text():
+    edit("CHANGELOG.md", r"\A# Changelog\n\n", f"# Changelog\n\n## v{version} - {datetime.date.today()}\n\n"
+         f"Full notes: [docs/release-notes/v{version}.md](docs/release-notes/v{version}.md)\n\n")
+PY
+
+if [[ ! -f "$notes" ]]; then
+  git fetch -q --tags origin
+  last="$(git describe --tags --abbrev=0 --match 'v[0-9]*')"
+  { echo "Changes since $last:"; echo; git log --no-merges --format='- %s' "$last..HEAD"; } > "$notes"
+fi
+git status --short
+echo "Next: write $notes and the changelog entry, then open the pull request. Merging it publishes $tag."

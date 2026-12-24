@@ -1,35 +1,78 @@
 name: Release
 
-# Tag pushes (v*) build every non-Apple artifact and attach them to a DRAFT
-# release. workflow_dispatch runs the same builds and stops at workflow
-# artifacts — use it to validate the pipeline.
+# Merging a new version into main releases it: when no tag has the version in Cargo.toml, this builds everything, and the
+# last job publishes the release, which makes the tag. scripts/prepare-release makes that change.
 #
-# Deliberately NOT built here:
-# - The macOS app: Developer ID signing + notarization run locally
-#   (client/nod-apple/scripts/release-macos); the DMG is uploaded to the same
-#   draft release by hand, and its checksum appended to SHA256SUMS.
-# - Windows/Linux signing: the server binaries ship unsigned; checksum
-#   verification is documented in docs/deploy.md.
+# Run by hand it is a trial: it signs and notarizes the Mac app, and sends the iPhone app to TestFlight, without a release.
+# Once a month it renews the iPhone app if the newest release is old, because a TestFlight build stops after 90 days.
+#
+# The signing keys are in the "release" environment, which only main can use. client/nod-apple/docs/APPLE.md lists them.
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+  schedule:
+    - cron: "17 9 3 * *"
   workflow_dispatch:
+
+concurrency:
+  group: release
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      ref: ${{ steps.plan.outputs.ref }}
+      build: ${{ steps.plan.outputs.build }}
+      release: ${{ steps.plan.outputs.release }}
+      mac: ${{ steps.plan.outputs.mac }}
+      iphone: ${{ steps.plan.outputs.iphone }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          ref=$GITHUB_SHA release=false mac=false iphone=false
+          case $GITHUB_EVENT_NAME in
+            push)
+              found=$(git ls-remote origin "refs/tags/$tag")
+              if [ -z "$found" ]; then
+                [ -f "docs/release-notes/$tag.md" ] || { echo "::error::docs/release-notes/$tag.md is missing"; exit 1; }
+                release=true mac=true iphone=true
+              fi ;;
+            workflow_dispatch) mac=true iphone=true ;;
+            schedule)
+              # GitHub stops the schedule of a repository that was quiet for 60 days, unless it is enabled again.
+              gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/enable"
+              read -r tag published < <(gh release view -R "$GITHUB_REPOSITORY" --json tagName,publishedAt --jq '"\(.tagName) \(.publishedAt)"')
+              ref=$tag
+              [ "$(date -d "$published" +%s)" -gt "$(date -d '45 days ago' +%s)" ] || iphone=true ;;
+          esac
+          for name in tag ref release mac iphone; do echo "$name=${!name}"; done | tee -a "$GITHUB_OUTPUT"
+          echo "build=$(date -u +%Y%m%d%H%M)" >> "$GITHUB_OUTPUT"
+
   server:
     name: server (${{ matrix.target }})
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - target: aarch64-apple-darwin
-            runner: macos-latest
-          - target: x86_64-apple-darwin
+          - target: aarch64-apple-darwin x86_64-apple-darwin  # one job: GitHub is often out of Macs
             runner: macos-latest
           - target: x86_64-unknown-linux-gnu
             runner: ubuntu-24.04  # a newer glibc would not run on Debian 13
@@ -40,25 +83,29 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
+      - run: rustup target add ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }} -p nod-server -p nod-verify
+        shell: bash
+        run: |
+          for target in ${{ matrix.target }}; do
+            cargo build --release --locked --target "$target" -p nod-server -p nod-verify
+          done
       - name: Package
         shell: bash
         run: |
-          VERSION="${GITHUB_REF_NAME}"
-          [ "${GITHUB_REF_TYPE}" = "tag" ] || VERSION="dev-${GITHUB_SHA::7}"
+          VERSION="${{ needs.plan.outputs.tag }}"
           mkdir -p dist
-          for bin in nod-server nod-verify; do
-            if [ "${{ runner.os }}" = "Windows" ]; then
-              7z a "dist/${bin}-${VERSION}-${{ matrix.target }}.zip" "./target/${{ matrix.target }}/release/${bin}.exe" > /dev/null
-            else
-              tar -C "target/${{ matrix.target }}/release" -czf "dist/${bin}-${VERSION}-${{ matrix.target }}.tar.gz" "${bin}"
-            fi
+          for target in ${{ matrix.target }}; do
+            for bin in nod-server nod-verify; do
+              if [ "${{ runner.os }}" = "Windows" ]; then
+                7z a "dist/${bin}-${VERSION}-${target}.zip" "./target/${target}/release/${bin}.exe" > /dev/null
+              else
+                tar -C "target/${target}/release" -czf "dist/${bin}-${VERSION}-${target}.tar.gz" "${bin}"
+              fi
+            done
           done
           ls -l dist/
       - uses: actions/upload-artifact@v5
@@ -67,8 +114,77 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  mac:
+    name: Mac app
+    needs: plan
+    if: needs.plan.outputs.mac == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 90
+    environment: release
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Unpack the keys
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+        run: |
+          umask 077
+          cd "$RUNNER_TEMP"
+          printf '%s\n' "$ASC_KEY_P8" > asc.p8
+          echo "ASC_KEY_PATH=$PWD/asc.p8" >> "$GITHUB_ENV"
+          keychain=$PWD/nod.keychain-db password=$(uuidgen)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          # Apple's own certificates between its root and a Developer ID.
+          for ca in DeveloperIDCA DeveloperIDG2CA; do
+            curl -fsSLO "https://www.apple.com/certificateauthority/$ca.cer"
+            security import "$ca.cer" -k "$keychain"
+          done
+          base64 --decode <<< "$P12" > developer-id.p12
+          security import developer-id.p12 -f pkcs12 -k "$keychain" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          rm developer-id.p12
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+      - name: Build, sign and notarize
+        env:
+          NOD_MAC_BUILD_NUMBER: ${{ needs.plan.outputs.build }}
+        run: client/nod-apple/scripts/release-macos
+      - uses: actions/upload-artifact@v5
+        with:
+          name: mac
+          path: client/nod-apple/build/release/*.dmg
+          if-no-files-found: error
+
+  iphone:
+    name: iPhone app (TestFlight)
+    needs: plan
+    if: needs.plan.outputs.iphone == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 90
+    environment: release
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+      - env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          NOD_BUILD_NUMBER: ${{ needs.plan.outputs.build }}
+        run: |
+          export ASC_KEY_PATH=$RUNNER_TEMP/asc.p8
+          (umask 077; printf '%s\n' "$ASC_KEY_P8" > "$ASC_KEY_PATH")
+          client/nod-apple/scripts/testflight-ios
+
   docker:
     name: server image (ghcr.io)
+    needs: [plan, server, mac]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -76,13 +192,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: docker/setup-buildx-action@v3
-      # Branch names from workflow_dispatch can contain "/", which is not a
-      # valid image tag; tags (vX.Y.Z) pass through unchanged.
-      - name: Image tag
-        id: image_tag
-        run: echo "tag=${GITHUB_REF_NAME//\//-}" >> "$GITHUB_OUTPUT"
       - uses: docker/login-action@v3
-        if: github.ref_type == 'tag'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -95,17 +205,15 @@ jobs:
         with:
           context: .
           file: server/nod-server/Dockerfile
-          push: ${{ github.ref_type == 'tag' }}
+          push: true
           tags: |
-            ghcr.io/${{ github.repository_owner }}/nod-server:${{ steps.image_tag.outputs.tag }}
+            ghcr.io/${{ github.repository_owner }}/nod-server:${{ needs.plan.outputs.tag }}
             ghcr.io/${{ github.repository_owner }}/nod-server:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
   release:
-    name: draft release
-    if: github.ref_type == 'tag'
-    needs: [server, docker]
+    needs: [plan, server, mac, docker]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -115,23 +223,9 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Checksums
-        working-directory: dist
-        run: sha256sum * > SHA256SUMS
-      - name: Release body
-        id: body
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
         run: |
-          NOTES="docs/release-notes/${GITHUB_REF_NAME}.md"
-          if [ -f "$NOTES" ]; then
-            echo "path=$NOTES" >> "$GITHUB_OUTPUT"
-          else
-            echo "Release notes missing at $NOTES — drafting with a placeholder." >&2
-            echo "Release notes pending." > /tmp/placeholder.md
-            echo "path=/tmp/placeholder.md" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: softprops/action-gh-release@v2
-        with:
-          draft: true
-          name: Nod ${{ github.ref_name }}
-          body_path: ${{ steps.body.outputs.path }}
-          files: dist/*
+          (cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+          gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "Nod $TAG" --notes-file "docs/release-notes/$TAG.md" --latest

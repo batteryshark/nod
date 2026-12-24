@@ -70,14 +70,11 @@ jobs:
           npm test
 
   apple:
-    runs-on: macos-latest
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v5
       - name: iPhone
-        working-directory: client/nod-apple
-        run: >-
-          xcodebuild -project Nod.xcodeproj -scheme NodIOS -configuration Debug
-          -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+        run: client/nod-apple/scripts/testflight-ios archive
       - name: Mac
         working-directory: client/nod-apple
         env:

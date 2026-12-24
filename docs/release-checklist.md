@@ -26,10 +26,10 @@ CI runs these and compiles both Apple apps.
 
 ## Cutting it
 
-`scripts/cut-release VERSION` runs the checks, stamps the version, commits, builds the notarized Mac app, tags and pushes,
-waits for the draft release, then adds the Mac app with its checksum. If it stops, run it again: it carries on. `--help` lists
-the options for a dry run, TestFlight and publishing.
-
-Then open every download link on the draft once, check one file with `shasum -c SHA256SUMS`, and publish.
+1. `scripts/prepare-release X.Y.Z` stamps the version and starts the notes. Write them, and the changelog entry.
+2. Open a pull request with it. **Merging it publishes the release**: GitHub builds the server and both apps, signs them, sends the
+   iPhone app to TestFlight, and publishes everything once it is all there. If a job fails, nothing is published; run it again
+   from the Actions page.
+3. On the server's VM: `sudo nodctl update`.
 
 `client/app/tests/screens.mjs` makes the pictures in the README again.
