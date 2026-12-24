@@ -14,7 +14,7 @@ icon. There are no packages to fetch and nothing to generate.
 | `Apps/Shared/Device.swift` | the pairing in the Keychain, and signing |
 | `Apps/Shared/Server.swift` | requests and the live connection |
 | `Apps/Shared/Shell.swift` | connects all of that to the interface |
-| `Apps/NodIOS`, `Apps/NodMac` | the two apps |
+| `Apps/NodIOS`, `Apps/NodMac` | the two apps; the Mac one also updates itself (`Updater.swift`) |
 
 It needs Xcode 26 or later, and iOS 26 or macOS 26: the first releases whose Secure Enclave holds ML-DSA keys.
 

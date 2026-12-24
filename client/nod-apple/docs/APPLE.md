@@ -36,6 +36,13 @@ notarizes and staples both the app and the DMG, verifies with `spctl`, and
 writes `build/release/Nod-<version>.dmg` plus its SHA-256. The app is signed
 without entitlements, same as the verified dev build.
 
+The Mac app looks for a newer published release every six hours. When there is one, its menu bar icon offers
+**Update to Nod X.Y.Z**: it downloads the DMG, checks that it is signed by the same team as the running app, swaps itself and
+opens again. The DMG must be named `Nod-X.Y.Z.dmg`, as `release-macos` names it.
+
+The first update of a copy you built yourself (Apple Development) to a released one (Developer ID) makes macOS ask for your
+login password once, because the pairing in the Keychain belongs to the other certificate. Choose **Always Allow**.
+
 ## TestFlight
 
 Apple requires an App Store Connect app record before uploaded builds can

@@ -61,7 +61,19 @@ To go back: `sudo nodctl off` on the VM, then start the old container again.
 
 The import keeps the old container's exact `nod-server`, so it must run on Debian 13.
 
-## Upgrade
+## Update
+
+```sh
+ssh nod-admin@nod sudo nodctl update           # the newest release; or: nodctl update v2.1.0
+```
+
+It checks the download against the release's `SHA256SUMS`, tries the new version on a copy of the data, backs up, and
+upgrades. If Nod doesn't answer afterwards, the old version and its data come back by themselves. If a device would have to
+pair again, it stops and says so.
+
+`sudo nodctl undo` puts the old version and its data back later, and sets newer cards aside.
+
+### A build of your own
 
 Pack a `nod-server` built for Debian 13 (glibc 2.41 or older) with the scripts, then try it on a copy of the data:
 
@@ -74,7 +86,6 @@ ssh nod-admin@nod 'tar xz && sudo nod-upgrade/upgrade check' < out/nod-upgrade.t
 
 ```sh
 ssh nod-admin@nod sudo nod-upgrade/upgrade go      # Nod is away for a few seconds
-ssh nod-admin@nod sudo nod-upgrade/upgrade undo    # the old version and its data
 ```
 
 `go` keeps a full copy in `/var/backups/nod`, secrets included, and goes back by itself if Nod doesn't answer.

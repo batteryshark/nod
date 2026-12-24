@@ -110,7 +110,7 @@ sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True).backup(sqlite3.connec
 # Everything Nod owns, copied while it is stopped.
 back_up() {
     cp -a $DATA "$1/data" && cp -a /etc/nod "$1/etc" \
-        && cp -a $BIN $CTL /etc/caddy/Caddyfile /etc/nftables.conf "$1/" && sync
+        && cp -a $BIN $CTL /etc/caddy/Caddyfile /etc/nftables.conf "$HERE/upgrade" "$1/" && sync
 }
 
 swap() {
