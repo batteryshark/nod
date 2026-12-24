@@ -1,9 +1,12 @@
 # Changelog
 
-## v2.0.0 - 2026-12-22
+## v2.0.1 - 2026-12-24
+
+The first published v2.
 
 - **New app** for iPhone and Mac with one shared interface. Approving or rejecting takes Face ID, Touch ID or the device's
   password.
+- **Updates**: the Mac app and the VM recipe install a new release themselves.
 - **New admin page**: one page that says what's broken and how to fix it.
 - **Breaking:** approvals and refusals carry two signatures, P-256 and ML-DSA-65, over the card's own text. Every device
   pairs again, and `keys.json` must be replaced wherever `nod-verify` runs.
@@ -11,7 +14,7 @@
 - **Removed:** the Windows/Linux and terminal apps, the APNs relay, callbacks, typed values, NATS publication, session origin,
   the risk advisor and App Attest.
 
-Full notes: [docs/release-notes/v2.0.0.md](docs/release-notes/v2.0.0.md)
+Full notes: [docs/release-notes/v2.0.1.md](docs/release-notes/v2.0.1.md)
 
 ## v1.2.4 - 2026-10-27
 
