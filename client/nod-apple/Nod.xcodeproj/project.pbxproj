@@ -29,6 +29,7 @@
 		010000000000000000000061 /* web in Resources */ = {isa = PBXBuildFile; fileRef = 010000000000000000000140 /* web */; };
 		010000000000000000000062 /* web in Resources */ = {isa = PBXBuildFile; fileRef = 010000000000000000000140 /* web */; };
 		010000000000000000000063 /* Scanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 010000000000000000000141 /* Scanner.swift */; };
+		010000000000000000000064 /* Updater.swift in Sources */ = {isa = PBXBuildFile; fileRef = 010000000000000000000142 /* Updater.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -51,6 +52,7 @@
 		010000000000000000000134 /* Shell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shell.swift; sourceTree = "<group>"; };
 		010000000000000000000140 /* web */ = {isa = PBXFileReference; lastKnownFileType = folder; name = web; path = ../app/web; sourceTree = SOURCE_ROOT; };
 		010000000000000000000141 /* Scanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Scanner.swift; sourceTree = "<group>"; };
+		010000000000000000000142 /* Updater.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Updater.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -117,6 +119,7 @@
 			isa = PBXGroup;
 			children = (
 				010000000000000000000103 /* NodMacApp.swift */,
+				010000000000000000000142 /* Updater.swift */,
 				010000000000000000000105 /* NodMac.entitlements */,
 				010000000000000000000107 /* Info.plist */,
 			);
@@ -266,6 +269,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				010000000000000000000004 /* NodMacApp.swift in Sources */,
+				010000000000000000000064 /* Updater.swift in Sources */,
 				010000000000000000000051 /* Card.swift in Sources */,
 				010000000000000000000052 /* Server.swift in Sources */,
 				010000000000000000000053 /* Device.swift in Sources */,

@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Run the Nod VM. As root (sudo nodctl ...), from the admin machine over SSH.
 #
-#   status                     services, mode, health, certificate, tunnel
+#   status                     version, services, mode, health, certificate, tunnel
+#   update [VERSION]           install the newest release, or VERSION (v2.1.0). Backs up first and goes back by itself if
+#                              Nod doesn't come up. "update VERSION anyway" accepts what the check warns about.
+#   undo                       put back what the last upgrade replaced, the data too. Cards made since then are set aside.
 #   import rehearsal|live      replace Nod's binary, data and secrets with an export piped from the old host (nod-export.sh)
 #   mode rehearsal|live        rehearsal: no push or callbacks, and Nod may open no outbound connection
 #   list                       channels, issuers and devices, with card counts
@@ -229,7 +232,41 @@ PY
     py list
 }
 
+# As nobody, with no settings: a server from before --version would try to start.
+version() { timeout 5 runuser -u nobody -- env -i /usr/local/bin/nod-server --version 2>/dev/null | grep -xE '[0-9]+\.[0-9]+\.[0-9]+' || echo unknown; }
+
+# A release's own scripts do the upgrade, so they always match its nod-server.
+update() {
+    local want=${1:-} from=https://github.com/batteryshark/nod have work file
+    have=$(version)
+    if [ -z "$want" ]; then
+        want=$(curl -fsSLI -m 20 -o /dev/null -w '%{url_effective}' $from/releases/latest) || die "Couldn't reach GitHub. Nothing was changed."
+        want=${want##*/}
+        [ "$want" != "v$have" ] || { echo "Nod $have is the newest release."; return; }
+        [ "$have" = unknown ] || [ "$(printf '%s\n' "$have" "${want#v}" | sort -V | tail -1)" = "${want#v}" ] \
+            || { echo "Nod $have is newer than the newest release, $want."; return; }
+    fi
+    [[ $want =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "usage: nodctl update [v2.1.0]"
+    file=nod-server-$want-$(uname -m)-unknown-linux-gnu.tar.gz
+    work=$(mktemp -d /root/nod-update.XXXXXX)
+    trap "rm -rf '$work'" EXIT
+    echo "Nod $have -> ${want#v}"
+    (cd "$work" && curl -fsSL -m 300 --remote-name-all "$from/releases/download/$want/{$file,SHA256SUMS}" \
+        && grep -F "  $file" SHA256SUMS | sha256sum -c --quiet && tar -xzf "$file" nod-server \
+        && curl -fsSL -m 300 "$from/archive/refs/tags/$want.tar.gz" | tar -xz --strip-components=3 "nod-${want#v}/deploy/vm") \
+        || die "Couldn't get $want. Nothing was changed."
+    [ -x "$work/upgrade" ] || die "$want has no upgrade script. Nothing was changed."
+    "$work/upgrade" go "${2:-}"
+}
+
+undo() {
+    [ -x /var/backups/nod/last/upgrade ] || die "No upgrade to undo."
+    confirm "Put back the Nod and the data from $(basename "$(readlink -e /var/backups/nod/last)")?"
+    /var/backups/nod/last/upgrade undo
+}
+
 status() {
+    echo "version         $(version)"
     for u in nod caddy nod-tunnel nftables tailscaled nod-cert.timer; do printf '%-15s %s\n' "$u" "$(systemctl is-active $u 2>/dev/null || true)"; done
     echo "mode            $(cat /etc/nod/mode 2>/dev/null || echo none)"
     echo "health          $(curl -fsS -m 3 http://127.0.0.1:8767/health 2>/dev/null || echo 'no answer')"
@@ -278,6 +315,8 @@ allow() {
 
 case ${1:-status} in
     status) status ;;
+    update) update "${2:-}" "${3:-}" ;;
+    undo) undo ;;
     import) import "${2:-}" ;;
     mode) set_mode "${2:-}" ;;
     list) py list ;;

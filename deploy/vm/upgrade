@@ -110,7 +110,7 @@ sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True).backup(sqlite3.connec
 # Everything Nod owns, copied while it is stopped.
 back_up() {
     cp -a $DATA "$1/data" && cp -a /etc/nod "$1/etc" \
-        && cp -a $BIN $CTL /etc/caddy/Caddyfile /etc/nftables.conf "$1/" && sync
+        && cp -a $BIN $CTL /etc/caddy/Caddyfile /etc/nftables.conf "$HERE/upgrade" "$1/" && sync
 }
 
 swap() {
@@ -138,6 +138,7 @@ put_back() {
     cp -a "$from/etc/nod.env" "$from/etc/ports.sh" /etc/nod/
     cp -a "$from/Caddyfile" /etc/caddy/Caddyfile
     cp -a "$from/nftables.conf" /etc/nftables.conf
+    systemctl reset-failed nftables caddy nod || true  # else systemd refuses a sixth start within ten seconds
     systemctl restart nftables caddy
     systemctl start nod
     rm -f $KEPT/last

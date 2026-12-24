@@ -6,6 +6,7 @@ struct NodMacApp: App {
   @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
   @Environment(\.openWindow) private var openWindow
   @ObservedObject private var shell = Shell.shared
+  @ObservedObject private var updater = Updater.shared
 
   var body: some Scene {
     Window("Nod", id: "nod") {
@@ -16,6 +17,9 @@ struct NodMacApp: App {
 
     MenuBarExtra {
       Button("Open Nod") { open() }
+      if let release = updater.found {
+        Button(updater.working ? "Updating Nod…" : "Update to Nod \(release.version)") { updater.install() }.disabled(updater.working)
+      }
       Divider()
       Button("Quit Nod") { NSApp.terminate(nil) }
     } label: {
@@ -43,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Waiting for cards")
     NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil)
     Shell.shared.active()
+    Updater.shared.start()
   }
   func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { false }
   @objc private func woke() { Shell.shared.active() }
