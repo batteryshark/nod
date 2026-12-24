@@ -179,7 +179,7 @@ final class Shell: NSObject, ObservableObject {
     if let text = args.card {
       let card = try JSONDecoder().decode(Card.self, from: Data(text.utf8))
       guard card.id == id else { throw Trouble(message: "This card doesn't match what the server says it is.") }
-      if let choice = card.options.first(where: { $0.id == option }), choice.grants {
+      if let choice = card.options.first(where: { $0.id == option }), choice.mustBeSigned {
         guard let signature = try await Device.sign(text, card: card, option: choice, reply: args.text, pairing: pairing) else {
           return #"{"cancelled":true}"#
         }

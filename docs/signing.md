@@ -11,8 +11,9 @@ same, and reports the encoder as `card`.
 
 ## The answer
 
-Only an answer that grants something, `approve` or `approve_with_text`, must be signed. The Apple apps' keys work only after
-Face ID, Touch ID or the device's password. Other answers may come without a signature.
+An approval or a refusal must be signed: `approve`, `reject` and their `_with_text` forms. So either can be proven later,
+together with its note. The Apple apps' keys work only after Face ID, Touch ID or the device's password. Other answers may
+come without a signature.
 
 A device signs these lines, each ending in a newline:
 

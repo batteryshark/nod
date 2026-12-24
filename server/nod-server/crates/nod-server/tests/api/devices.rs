@@ -203,7 +203,7 @@ async fn legacy_keyless_device_cannot_decide_without_a_key() {
 }
 
 #[tokio::test]
-async fn only_an_approval_needs_a_signature() {
+async fn approvals_and_refusals_need_a_signature() {
     let app = TestApp::new().await;
     let (_device_id, device_token) = app.enroll_device("Phone", "ios").await;
     let issuer_token = app.issuer_token().await;
@@ -215,7 +215,7 @@ async fn only_an_approval_needs_a_signature() {
     for (option, expected) in [
         ("approve", StatusCode::BAD_REQUEST),
         ("later", StatusCode::OK),
-        ("reject", StatusCode::OK),
+        ("reject", StatusCode::BAD_REQUEST),
     ] {
         let (status, created) = app
             .request(

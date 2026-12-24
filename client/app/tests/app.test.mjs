@@ -2,6 +2,7 @@
      node --test    after cargo build -p nod-server -p nod-verify, with Node 24.8 or later. SHOTS=dir keeps screenshots. */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -91,7 +92,7 @@ async function device(port, platform, size, extra = {}) {
 }
 const answered = async (id) => { for (let i = 0; i < 50; i++) { const d = await decision(id); if (d.status !== "pending") return d; await new Promise((r) => setTimeout(r, 50)); } throw new Error("still pending"); };
 
-test("on a phone: rich approval, mixed answers, signed only when it grants", async () => {
+test("on a phone: rich approval, mixed answers, signed only when it approves or rejects", async () => {
   const { page, errors, test: look, shot } = await device(18932, "ios", { width: 390, height: 844 }, { hasTouch: true, isMobile: true });
   await page.getByText("Nothing needs you.").waitFor();
   const grant = await card(GRANT), question = await card(QUESTION);
@@ -200,12 +201,30 @@ test("on a Mac: list beside the card, search, settings, disconnect", async () =>
   await page.getByRole("button", { name: /Merge release/ }).click();
   await page.waitForTimeout(200); await shot("mac-grant");
   await page.getByRole("button", { name: "Reject", exact: true }).click();
-  assert.equal((await answered(grant.request_id)).decision.option_id, "reject");
+  const refused = await answered(grant.request_id);
+  assert.equal(refused.decision.option_id, "reject"); assert.equal(refused.decision.signature.verified, true);
   await page.getByRole("button", { name: /Which export/ }).first().click();
   await page.emulateMedia({ colorScheme: "dark" }); await page.waitForTimeout(100); await shot("mac-question-dark");
   await page.emulateMedia({ colorScheme: "light" });
   await page.getByText("Something else").click(); await page.getByPlaceholder("Type your answer").fill("Keep the one with sound"); await page.getByRole("button", { name: "Send" }).click();
   assert.equal((await answered(question.request_id)).decision.text, "Keep the one with sound");
+
+  // Approve and Reject stay side by side whichever way they were asked for, and either can carry a note or none.
+  const asked = async (title, options, press, note) => {
+    const made = await card({ title, options }); await page.getByRole("button", { name: title }).first().click();
+    assert.equal(await page.locator("footer.two .btn").count(), 2); assert.equal(await page.locator(".choices").count(), 0);
+    if (note) { await page.getByRole("button", { name: "Add a note" }).click(); await page.getByPlaceholder("Sent with whichever you pick").fill(note); await shot("mac-note"); }
+    await page.getByRole("button", { name: press, exact: true }).click();
+    return (await answered(made.request_id)).decision;
+  };
+  const texts = [{ id: "approve", label: "Approve", kind: "approve" }, { id: "reject", label: "Reject", kind: "reject_with_text", destructive: true }];
+  const yes = await asked("Merge with a note", yesNo, "Approve", "Watch the backups tonight");
+  assert.equal(yes.text, "Watch the backups tonight"); assert.equal(yes.signature.verified, true);
+  // A refusal and its note are signed too, so neither can be changed later.
+  const refusal = await asked("Refuse with a note", texts, "Reject", "Split it in two");
+  assert.equal(refusal.text, "Split it in two"); assert.equal(refusal.signature.verified, true);
+  assert.match(refusal.signature.signing_payload, new RegExp("option_kind:reject_with_text\\n[^]*text_sha256:" + createHash("sha256").update("Split it in two").digest("hex")));
+  const no = await asked("Refuse without a note", texts, "Reject"); assert.equal(no.option_id, "reject"); assert.ok(!no.text); assert.equal(no.signature.verified, true);
 
   await page.locator(".rail .channel", { hasText: "Backups" }).click(); assert.equal(await page.locator(".list .row").count(), 0); await shot("mac-folded");
   await page.locator(".rail .channel", { hasText: "All cards" }).click();

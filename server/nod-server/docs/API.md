@@ -66,7 +66,7 @@ Enroll a device with a decision signing key:
 ```
 
 `signing_key` is required: enrollment without one returns 400 and leaves the
-code unused. Every approval must carry a signature verified under the key
+code unused. Every approval and refusal must carry a signature verified under the key
 registered at enrollment, and a device row that lacks a key cannot decide. The enrollment response and `/api/v1/users/me/devices`
 return `signing_key_id` and `signing_public_key` for each device, and so does the
 admin device list — public material, meant to be pinned by agents (see
@@ -248,8 +248,8 @@ when the server starts and must enroll again.
 
 The server verifies both signatures, rejects nonce reuse per
 device key, and stores the signature metadata on the decision record. An
-approval (`approve` or `approve_with_text`) without a signature is rejected with
-400, so a recorded approval always carries a `signature` record, and one without
+approval or a refusal (`approve`, `reject` and their `_with_text` forms) without a signature is rejected with
+400, so a recorded one always carries a `signature` record, and one without
 it is a verification failure. Other answers may be sent without a signature.
 
 ### Verifying a decision
@@ -285,7 +285,8 @@ verified user, device, key and option. Act only on exit 0.
 
 Text-capable options (`requires_text` and `*_with_text` kinds) display a text
 input; text remains optional in the existing protocol. Clients should label it
-optional. An implicit `dismiss` is valid only when the request has no options.
+optional. A plain `approve` or `reject` may carry text too, and the signature
+covers it. An implicit `dismiss` is valid only when the request has no options.
 
 ## Per-device alert controls
 

@@ -83,7 +83,8 @@ Option fields:
   `reject_with_text`, `dismiss`, `open`, `custom`.
 - `style`: `recommended` marks the choice you would pick. Mark at most one.
 - `requires_text`: optional boolean. Nod forces this to `true` for
-  `approve_with_text` and `reject_with_text`.
+  `approve_with_text` and `reject_with_text`. A person can always add a note to a
+  plain `approve` or `reject`, so you don't need either to get one.
 - `text_placeholder`: optional prompt shown by clients for text options.
 - `destructive`: optional client hint for dangerous actions.
 - `foreground`: optional client hint for options that should open the app.
@@ -150,8 +151,8 @@ decision with `nod-verify` against your pinned keys before acting (see
 }
 ```
 
-An approval (`approve`, `approve_with_text`) always carries a `signature` record;
-other answers may come without one. An approval without a signature is not an
+An approval or a refusal (`approve`, `reject` and their `_with_text` forms) always
+carries a `signature` record; other answers may come without one. An approval without a signature is not an
 approval: `nod-verify` exits 1 on it, and so should you. Do not trust `verified` or `public_key` from the
 server either; the verifier recomputes everything from your create response and
 your pinned keys.

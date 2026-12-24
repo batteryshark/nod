@@ -17,9 +17,9 @@ CI runs these and compiles both Apple apps.
 
 - [ ] Pair an iPhone with its camera and a Mac by typing the code
 - [ ] A card arrives with the iPhone app closed; tapping the alert opens that card and the app stays open
-- [ ] Approve on each device: it asks for Face ID, Touch ID or the password, and `nod-verify` accepts the result against
+- [ ] Approve and reject on each device: it asks for Face ID, Touch ID or the password, and `nod-verify` accepts the result against
       keys pinned from the admin page
-- [ ] Reject, an ordinary choice and a typed reply don't ask
+- [ ] An ordinary choice and a typed reply don't ask
 - [ ] Clearing an alert on one device clears it on the other
 - [ ] Update both apps in place: they stay paired
 - [ ] The Mac download opens on another Mac without a warning (`spctl --assess --type execute -vv Nod.app`)

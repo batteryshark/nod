@@ -317,9 +317,10 @@ async fn verified_decision_signature(
         ));
     }
     let Some(provided) = provided else {
-        // Only an approval grants anything, so only an approval must be signed.
+        // Without a signature nobody could prove who refused, or that the note
+        // on a refusal is theirs, so a refusal needs one as an approval does.
         // A value answer is checked together with its signature.
-        if option.kind.grants() || request.answer_field.is_some() {
+        if option.kind.must_be_signed() || request.answer_field.is_some() {
             return Err(ApiError::BadRequest(
                 "this answer must be signed".to_string(),
             ));
