@@ -2,10 +2,11 @@
 
 ## v2.0.0 - 2026-12-22
 
-- **New app** for iPhone and Mac with one shared interface. Approving takes Face ID, Touch ID or the device's password.
+- **New app** for iPhone and Mac with one shared interface. Approving or rejecting takes Face ID, Touch ID or the device's
+  password.
 - **New admin page**: one page that says what's broken and how to fix it.
-- **Breaking:** approvals carry two signatures, P-256 and ML-DSA-65, over the card's own text. Every device pairs again, and
-  `keys.json` must be replaced wherever `nod-verify` runs.
+- **Breaking:** approvals and refusals carry two signatures, P-256 and ML-DSA-65, over the card's own text. Every device
+  pairs again, and `keys.json` must be replaced wherever `nod-verify` runs.
 - **Breaking:** a token belongs to one channel and decides where its cards go.
 - **Removed:** the Windows/Linux and terminal apps, the APNs relay, callbacks, typed values, NATS publication, session origin,
   the risk advisor and App Attest.

@@ -65,6 +65,7 @@ const asks = (c) => waiting(c) && (c.options.length > 0 || c.answer_field);
 const alerts = (c) => waiting(c) && !asks(c);
 const grants = (o) => o.kind === "approve" || o.kind === "approve_with_text";
 const refuses = (o) => o.kind === "reject" || o.kind === "reject_with_text";
+const signs = (o) => grants(o) || refuses(o);           // asks for Face ID, Touch ID or the password
 function outcome(c) {
   if (c.status === "expired") return ["Expired", ""];
   if (c.status === "cancelled") return ["Withdrawn", ""];
@@ -231,7 +232,7 @@ function split(c) {
 }
 const can = (c) => waiting(c) && !c.broken && !c.answer_field;
 function choose(c, o) {
-  if (o.destructive && !grants(o) && !refuses(o) && armed !== c.id + o.id) { armed = c.id + o.id; draw(); return; }
+  if (o.destructive && !signs(o) && armed !== c.id + o.id) { armed = c.id + o.id; draw(); return; }
   const d = draft[c.id];
   answer(c, o, d && (!d.option || d.option === o.id) ? d.text.trim() : null);
 }
@@ -245,7 +246,7 @@ function rows(c) {
   return rest.length > 0 && h("div", { class: "choices" }, rest.map((o) => {
     const writing = o.requires_text && d?.option === o.id;
     return h("div", { class: "choice" + (refuses(o) || o.destructive ? " no" : "") },
-      btn([h("span", {}, h("b", {}, label(c, o)), o.style === "recommended" && h("i", {}, "Recommended"), o.description && h("small", {}, o.description)), grants(o) && key()],
+      btn([h("span", {}, h("b", {}, label(c, o)), o.style === "recommended" && h("i", {}, "Recommended"), o.description && h("small", {}, o.description)), signs(o) && key()],
         () => { if (!o.requires_text) return choose(c, o); write(c, o.id); },
         "pick", { disabled: busy.has(c.id), "aria-expanded": o.requires_text ? String(!!writing) : null }),
       writing && h("div", { class: "say" }, reply(c, o.text_placeholder || "Type your answer", (box) => (box.nextSibling.disabled = !d.text.trim())),
@@ -264,9 +265,9 @@ function footer(c) {
   const { bar, rest } = split(c), noting = draft[c.id] && !draft[c.id].option;
   return h("footer", { class: bar.length > 1 ? "two" : bar.length ? null : "bare" },
     rest.length > 0 && btn(bar.length ? `${rest.length} more ${rest.length > 1 ? "choices" : "choice"} below` : `See ${rest.length} choices`, () => document.querySelector(".choices").scrollIntoView({ block: "end", behavior: "smooth" }), "act more", { hidden: true }),
-    bar.some((o) => grants(o) || refuses(o)) && h("div", { class: "say" }, noting ? [reply(c, "Sent with whichever you pick"), act("Remove", () => write(c, null))] : act("Add a note", () => write(c, null))),
+    bar.some(signs) && h("div", { class: "say" }, noting ? [reply(c, "Sent with whichever you pick"), act("Remove", () => write(c, null))] : act("Add a note", () => write(c, null))),
     bar.map((o) =>
-    btn([grants(o) && key(), label(c, o)], () => choose(c, o), "btn wide" + (grants(o) ? " main" : refuses(o) || o.destructive ? " no" : ""), { disabled: busy.has(c.id) })));
+    btn([signs(o) && key(), label(c, o)], () => choose(c, o), "btn wide" + (grants(o) ? " main" : refuses(o) || o.destructive ? " no" : ""), { disabled: busy.has(c.id) })));
 }
 
 function settingsPane() {

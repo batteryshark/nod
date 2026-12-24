@@ -7,8 +7,8 @@ struct Card: Decodable {
     let id: String
     let label: String
     let kind: String
-    /// Only these give something away, so only these are signed and need Face ID, Touch ID or the password.
-    var grants: Bool { kind == "approve" || kind == "approve_with_text" }
+    /// Yes and no are signed, note included, and need Face ID, Touch ID or the password.
+    var mustBeSigned: Bool { ["approve", "approve_with_text", "reject", "reject_with_text"].contains(kind) }
   }
   let id: String
   let title: String

@@ -38,9 +38,12 @@ pub enum OptionKind {
 }
 
 impl OptionKind {
-    /// Grants something, so the answer counts only with a device's signature.
-    pub fn grants(&self) -> bool {
-        matches!(self, Self::Approve | Self::ApproveWithText)
+    /// Says yes or no to something, so the answer counts only with a device's signature.
+    pub fn must_be_signed(&self) -> bool {
+        matches!(
+            self,
+            Self::Approve | Self::ApproveWithText | Self::Reject | Self::RejectWithText
+        )
     }
 
     pub fn as_str(&self) -> &'static str {

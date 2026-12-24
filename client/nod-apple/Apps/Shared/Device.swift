@@ -31,7 +31,7 @@ enum Device {
   }
 
   /// Using a key takes Face ID, Touch ID, or the device's passcode or password. The Secure Enclave enforces it, so
-  /// nothing that clicks, and no other program, can approve in your place.
+  /// nothing that clicks, and no other program, can answer in your place.
   private static func rule() throws -> SecAccessControl {
     guard let rule = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
                                                      [.privateKeyUsage, .userPresence], nil) else {

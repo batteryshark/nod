@@ -39,7 +39,7 @@ When the server creates a card it writes the whole card once, as one JSON string
 string says and signs a digest of exactly those characters, together with the option, the reply, the user, the device, a
 nonce and the time. Nobody re-encodes a card, so a client needs no canonical encoder. See [the signing note](signing.md).
 
-Only approvals are signed, because only they grant something. The server refuses an unsigned one, checks a signed one
+Approvals and refusals are signed, notes included. The server refuses an unsigned one, checks a signed one
 against the card and the device's registered key, and keeps the verified receipt with the answer. Revoking a device removes
 its access and keeps what is needed to check its old receipts.
 
@@ -47,7 +47,7 @@ its access and keeps what is needed to check its old receipts.
 
 The interface and the shell are separate so that the part that differs per platform stays small. The page never sees the
 token or the keys. It asks the shell for data and hands it answers. The shell reads the card's own text to decide whether
-an answer grants something, and if so asks for Face ID, Touch ID or the password, naming the card and the answer. The keys
+an answer is an approval or a refusal, and if so asks for Face ID, Touch ID or the password, naming the card and the answer. The keys
 themselves require it, so other software on the device can't use them either.
 
 The interface ships inside the app rather than coming from the server. Otherwise a server could show one card and have you

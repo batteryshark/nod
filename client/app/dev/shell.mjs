@@ -57,7 +57,7 @@ const calls = {
   async answer({ id, card, option, text }) {
     const body = { text };
     const chosen = card && JSON.parse(card).options.find((o) => o.id === option);
-    if (chosen && chosen.kind.startsWith("approve")) {
+    if (chosen && /^(approve|reject)/.test(chosen.kind)) {
       asked.push(JSON.parse(card).title);
       if (deny) return { cancelled: true };
       const nonce = randomUUID(), signed_at = new Date().toISOString(), request_digest = sha256("nod-card-v1\n" + card);

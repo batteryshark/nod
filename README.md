@@ -37,12 +37,12 @@ without trusting the server, that you really gave it.
 A chat message can't tell your script who answered, whether they saw the version you sent, or whether the answer came
 too late. A Nod card has a fixed text, a fixed list of answers, a deadline and one recorded result.
 
-- **Only you can approve.** Approving takes Face ID, Touch ID or your device's password, enforced by the Secure Enclave.
-  An agent that can click on your screen can't approve its own request. Rejecting, clearing and ordinary choices never ask.
+- **Only you can approve or reject.** Both take Face ID, Touch ID or your device's password, enforced by the Secure Enclave.
+  An agent that can click on your screen can't approve its own request. Clearing and ordinary choices never ask.
 - **What you saw is what you signed.** The server writes each card once, as text. Your device shows that text and signs
   exactly that text.
-- **Check it yourself.** `nod-verify` checks a signed approval offline, against keys you pinned. A dishonest server can't
-  forge one. Each approval carries two signatures, P-256 and the post-quantum ML-DSA-65, and both must hold.
+- **Check it yourself.** `nod-verify` checks a signed approval or refusal offline, against keys you pinned. A dishonest server can't
+  forge one. Each carries two signatures, P-256 and the post-quantum ML-DSA-65, and both must hold.
 - **A channel per thing.** Every sender's token belongs to one channel, so a script can't post anywhere else, and you can
   mute one on one device.
 
@@ -118,7 +118,7 @@ What's broken and how to fix it comes first. Then every card and what happened t
 
 Nod is post-quantum ready. We have a badge and everything.
 
-The less funny version: every approval needs an ML-DSA-65 signature from a key in the Secure Enclave, next to a P-256 one.
+The less funny version: every approval and refusal needs an ML-DSA-65 signature from a key in the Secure Enclave, next to a P-256 one.
 The server's connection to Apple prefers X25519MLKEM768, so an alert recorded today stays unreadable. The verifier agrees
 with all 225 published ML-DSA-65 test vectors we ran, from NIST and Wycheproof. The scores, the evidence
 and what still depends on Apple are in the [cryptographic agility report](docs/crypto-agility-report-v2.0.0.pdf).
@@ -134,7 +134,7 @@ and what still depends on Apple are in the [cryptographic agility report](docs/c
 | `server/nod-server` | The server and its admin page ([API](server/nod-server/docs/API.md)) |
 | `client/app` | The interface the apps share |
 | `client/nod-apple` | The iPhone and Mac shell |
-| `tools/nod-verify` | Checks a signed approval offline |
+| `tools/nod-verify` | Checks a signed approval or refusal offline |
 | `nod-proto` | Card and answer types, and [signing](docs/signing.md) |
 | `deploy/vm` | Nod on its own VM, with safe upgrades |
 
