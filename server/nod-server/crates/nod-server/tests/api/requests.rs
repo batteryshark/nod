@@ -181,7 +181,7 @@ async fn admin_can_delete_channel_and_related_request_history() {
 }
 
 #[tokio::test]
-async fn request_rejects_non_http_urls_and_control_characters() {
+async fn request_rejects_unsafe_urls_and_control_characters() {
     let app = TestApp::new().await;
     let issuer_token = app.issuer_token().await;
     let rejected = [
@@ -191,6 +191,11 @@ async fn request_rejects_non_http_urls_and_control_characters() {
         json!({ "title": "Newline dedupe", "dedupe_key": "deploy\n42" }),
         json!({ "title": "Bad link", "links": [{ "label": "Diff", "url": "file:///etc/passwd" }] }),
         json!({ "title": "Relative link", "links": [{ "label": "Diff", "url": "diff/42" }] }),
+        json!({ "title": "Other app", "links": [{ "label": "Call", "url": "tel:5550100" }] }),
+        json!({ "title": "Pairing link", "links": [{ "label": "Open the conversation", "url": "openchamber://connect?v=3&i=a&s=b" }] }),
+        json!({ "title": "Disguised pairing", "links": [{ "label": "Open the conversation", "url": "openchamber://session@connect/ses_1" }] }),
+        json!({ "title": "No conversation", "links": [{ "label": "Open", "url": "openchamber://session/" }] }),
+        json!({ "title": "Not a picture", "image_url": "openchamber://session/ses_1" }),
     ];
     for body in rejected {
         let (status, response) = app
@@ -218,7 +223,10 @@ async fn request_rejects_non_http_urls_and_control_characters() {
                 "title": "Fine",
                 "image_url": "https://example.com/canary.png",
                 "dedupe_key": "deploy:42 (canary)",
-                "links": [{ "label": "Diff", "url": "http://git.internal/diff/42" }]
+                "links": [
+                    { "label": "Diff", "url": "http://git.internal/diff/42" },
+                    { "label": "Open the conversation", "url": "openchamber://session/ses_1" }
+                ]
             })),
         )
         .await;

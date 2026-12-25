@@ -188,7 +188,7 @@ function listPane() {
 
 const near = (url) => { const at = new URL(url).hostname; return at === host().split(":")[0] || at.endsWith(".ts.net"); };
 const ui = {
-  open: (url) => nod.call("open", { url }),
+  open: (url) => nod.call("open", { url }).catch((error) => say(error.message)),
   /* Your own machines' pictures just show. Loading any other tells that site you looked. */
   image(url, alt) {
     if (!url?.startsWith("https:")) return null;

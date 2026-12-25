@@ -28,7 +28,8 @@ The page calls `nod.call(name, args)`, which returns a promise. A failure is an 
 | `scan` | Phones: opens the camera and returns the `server` and `code` from the admin page's QR code, or nothing |
 | `save {text}` | Keeps the cards for the next start |
 | `badge {count, body}` | Shows the count, and removes alerts for cards not in `body`, the ids still waiting |
-| `copy {text}`, `open {url}`, `alerts` | Clipboard, browser, the system's alert settings |
+| `copy {text}`, `alerts` | Clipboard, the system's alert settings |
+| `open {url}` | Opens a web address in the browser, or an `openchamber://session/` link in OpenChamber. Fails for any other, or if no app opens it |
 
 It calls `nodEvent(name, value)` for `changed`, `resume`, `online` (true or false), `alerts`, `show` (a card id) and `link`.
 

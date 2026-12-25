@@ -99,7 +99,7 @@ test("on a phone: rich approval, mixed answers, signed only when it approves or 
   const { page, errors, test: look, shot } = await device(18932, "ios", { width: 390, height: 844 }, { hasTouch: true, isMobile: true });
   await page.getByText("Nothing needs you.").waitFor();
   const grant = await card(GRANT), question = await card(QUESTION);
-  const alert = await card({ title: "Backup failed on apps", body_markdown: "Yesterday's copy is still good. To see why:\n\n```\nsudo journalctl -u home-backups-apps -n 20\n```" }, backups);
+  const alert = await card({ title: "Backup failed on apps", body_markdown: "Yesterday's copy is still good. To see why:\n\n```\nsudo journalctl -u home-backups-apps -n 20\n```", links: [{ label: "Open the conversation", url: "openchamber://session/ses_1" }] }, backups);
   await card({ title: "Price drop: Harbor Lights, $29.99 to $14.99", body_markdown: "50% off until January 4." }, games);
   await page.getByText("Price drop").waitFor();                      // arrived by itself
   await soon(async () => (await look()).badge, 4);
@@ -162,7 +162,12 @@ test("on a phone: rich approval, mixed answers, signed only when it approves or 
   // Opening an alert clears it; so does its tick. The list can be narrowed to one channel.
   await page.getByText("Backup failed on apps").click();
   assert.equal((await answered(alert.request_id)).decision.option_id, "dismiss");
-  await page.locator(".said", { hasText: "Cleared" }).waitFor(); await page.getByRole("button", { name: "Back" }).click();
+  await page.locator(".said", { hasText: "Cleared" }).waitFor();
+  // Its link opens a conversation in OpenChamber. When nothing can open a link, the app says so.
+  await page.getByRole("button", { name: "Open the conversation" }).click(); await soon(async () => (await look()).opened, "openchamber://session/ses_1");
+  await page.route("**/shell/open", (route) => route.fulfill({ json: { error: "No app on this device opens this link." } }));
+  await page.getByRole("button", { name: "Open the conversation" }).click(); await page.getByText("No app on this device opens this link.").waitFor();
+  await page.getByRole("button", { name: "Back" }).click();
   const pick = async (name) => { await page.getByRole("button", { name: /choose a channel/ }).click(); await page.locator(".menu .channel", { hasText: name }).click(); };
   await pick("Backups"); await page.getByText("Nothing needs you.").waitFor();
   // Handled cards stay folded away until asked for.
@@ -179,7 +184,7 @@ test("on a phone: rich approval, mixed answers, signed only when it approves or 
 
 test("card text can't run code, and a tampered card can't be answered", async () => {
   const { page, errors } = await device(18933, "ios", { width: 390, height: 844 });
-  await card({ title: "<img src=x onerror=alert(1)>", body_markdown: "<script>window.hit = 1</script>\n\n[x](javascript:window.hit=1) ![p](http://plain.example/a.png) ![q](https://tracker.example/pixel.png)\n\n```\nsudo long " + "x".repeat(300) + "\n```", options: yesNo });
+  await card({ title: "<img src=x onerror=alert(1)>", body_markdown: "<script>window.hit = 1</script>\n\n[x](javascript:window.hit=1) [c](openchamber://session/ses_1) ![p](http://plain.example/a.png) ![q](https://tracker.example/pixel.png)\n\n```\nsudo long " + "x".repeat(300) + "\n```", options: yesNo });
   await page.getByText("<img src=x onerror=alert(1)>").click();
   assert.equal(await page.evaluate(() => window.hit), undefined);
   assert.ok(await page.locator(".code pre").evaluate((box) => box.scrollWidth <= box.clientWidth), "a long line of code wraps");

@@ -44,8 +44,7 @@ pub(super) fn validate_request(req: &CreateDecisionRequest) -> Result<(), ApiErr
     validate_notification_text(req.notification.title.as_deref(), "notification title", 200)?;
     validate_notification_text(req.notification.body.as_deref(), "notification body", 500)?;
     // image_url and dedupe_key enter the v1 digest as raw lines, so a control
-    // character in either could shift field boundaries. Links are opened by
-    // clients and must be http(s) like everything else that leaves the card.
+    // character in either could shift field boundaries.
     if let Some(image_url) = req.image_url.as_deref() {
         reject_control_characters(image_url, "image_url")?;
         validate_http_url(image_url, "image_url")?;
@@ -54,7 +53,7 @@ pub(super) fn validate_request(req: &CreateDecisionRequest) -> Result<(), ApiErr
         reject_control_characters(dedupe_key, "dedupe_key")?;
     }
     for link in &req.links {
-        validate_http_url(&link.url, "links[].url")?;
+        validate_link(&link.url)?;
     }
     validate_id(&req.channel_id, "channel id")
 }
@@ -69,14 +68,36 @@ fn reject_control_characters(value: &str, label: &str) -> Result<(), ApiError> {
 }
 
 fn validate_http_url(value: &str, label: &str) -> Result<(), ApiError> {
-    let url = Url::parse(value)
-        .map_err(|_| ApiError::BadRequest(format!("{label} must be an absolute URL")))?;
-    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+    if !is_web(&absolute_url(value, label)?) {
         return Err(ApiError::BadRequest(format!(
             "{label} must use http or https"
         )));
     }
     Ok(())
+}
+
+/// Tapping a link leaves Nod, so a sender may only point it at the web or at a
+/// conversation in OpenChamber. OpenChamber's other links do more than show
+/// something: `connect` pairs it with a server. The app repeats this rule in
+/// `Shell.swift`.
+fn validate_link(value: &str) -> Result<(), ApiError> {
+    let url = absolute_url(value, "links[].url")?;
+    let conversation =
+        url.scheme() == "openchamber" && url.host_str() == Some("session") && url.path().len() > 1;
+    if !is_web(&url) && !conversation {
+        return Err(ApiError::BadRequest(
+            "links[].url must use http or https, or start with openchamber://session/".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn absolute_url(value: &str, label: &str) -> Result<Url, ApiError> {
+    Url::parse(value).map_err(|_| ApiError::BadRequest(format!("{label} must be an absolute URL")))
+}
+
+fn is_web(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && url.host_str().is_some()
 }
 
 fn validate_notification_text(
