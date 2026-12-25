@@ -1,6 +1,6 @@
 /* The app's interface against a real server, through dev/shell.mjs.
      node --test    after cargo build -p nod-server -p nod-verify, with Node 24.8 or later. SHOTS=dir keeps screenshots.
-     BROWSER=webkit runs it in what the iPhone and Mac apps use. */
+     BROWSER=webkit runs it in what the iPhone and Mac apps use. On GitHub, npm test does both. */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -14,6 +14,7 @@ import * as playwright from "playwright";
 const target = new URL("../../../target/debug/", import.meta.url).pathname, SERVER = process.env.NOD_SERVER || target + "nod-server", VERIFY = process.env.NOD_VERIFY || target + "nod-verify";
 const ADMIN = "app-test-admin-token-long-enough", API = "http://127.0.0.1:18931", dir = mkdtempSync(join(tmpdir(), "nod-app-"));
 const PICTURE = "data:image/svg+xml;base64," + Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="640" height="260"><rect width="640" height="260" fill="#dfe9ef"/><g fill="#155e86"><rect x="60" y="150" width="70" height="70"/><rect x="170" y="110" width="70" height="110"/><rect x="280" y="80" width="70" height="140"/><rect x="390" y="120" width="70" height="100"/><rect x="500" y="50" width="70" height="170"/></g></svg>`).toString("base64");
+const PATIENCE = process.env.CI ? 3 : 1; // GitHub's machines are slow, and what the time limits guard against took minutes
 const kids = [];
 let browser, issuer, backups, games;
 const run = (args, env = {}) => { const kid = spawn(args[0], args.slice(1), { env: { ...process.env, ...env }, stdio: ["ignore", "ignore", "inherit"] }); kids.push(kid); return kid; };
@@ -73,7 +74,7 @@ async function device(port, platform, size, extra = {}) {
   await up(base);
   const page = await browser.newPage({ viewport: size, deviceScaleFactor: 2, ...extra });
   const errors = [];
-  page.setDefaultTimeout(8000);
+  page.setDefaultTimeout(8000 * PATIENCE);
   page.on("pageerror", (e) => { errors.push(e.message); console.error(e.stack); });
   page.on("console", (m) => { if (m.type() === "error") console.error(m.text()); });
   await page.route("https://nod.example.ts.net/**", (route) => route.fulfill({ contentType: "image/svg+xml", body: Buffer.from(PICTURE.split(",")[1], "base64") }));
@@ -93,8 +94,8 @@ async function device(port, platform, size, extra = {}) {
   return { page, errors, test: async (q = "") => (await fetch(base + "/test" + q)).json(), shot: (name) => process.env.SHOTS && page.screenshot({ path: `${process.env.SHOTS}/${name}.png` }) };
 }
 // Waits until it is so: a busy machine takes longer to show a change.
-const soon = async (look, want) => { let got; for (let i = 0; i < 100; i++) { got = await look(); if (isDeepStrictEqual(got, want)) return; await new Promise((r) => setTimeout(r, 50)); } assert.deepEqual(got, want); };
-const answered = async (id) => { for (let i = 0; i < 50; i++) { const d = await decision(id); if (d.status !== "pending") return d; await new Promise((r) => setTimeout(r, 50)); } throw new Error("still pending"); };
+const soon = async (look, want) => { let got; for (let i = 0; i < 100 * PATIENCE; i++) { got = await look(); if (isDeepStrictEqual(got, want)) return; await new Promise((r) => setTimeout(r, 50)); } assert.deepEqual(got, want); };
+const answered = async (id) => { for (let i = 0; i < 50 * PATIENCE; i++) { const d = await decision(id); if (d.status !== "pending") return d; await new Promise((r) => setTimeout(r, 50)); } throw new Error("still pending"); };
 
 test("on a phone: rich approval, mixed answers, signed only when it approves or rejects", async () => {
   const { page, errors, test: look, shot } = await device(18932, "ios", { width: 390, height: 844 }, { hasTouch: true, isMobile: true });
@@ -523,6 +524,61 @@ test("no card can break the app, or pass for checked when it wasn't", async () =
   assert.deepEqual(errors, []);
 });
 
+test("a tap counts when the screen changes under the finger, and only for what it pressed", async () => {
+  const { page, errors, test: look } = await device(18944, "ios", { width: 390, height: 844 }, { hasTouch: true, isMobile: !process.env.BROWSER });
+  const chrome = !process.env.BROWSER && await page.context().newCDPSession(page);
+  const mouse = { down: async (x, y) => { await page.mouse.move(x, y); await page.mouse.down(); }, up: () => page.mouse.up() };
+  // Only Chromium lets a test keep a finger down.
+  const finger = { down: (x, y) => chrome.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] }), up: () => chrome.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }) };
+  // In one step, because a redraw in between would take the button away.
+  const at = async (name) => (await page.waitForFunction((name) => { const b = [...document.querySelectorAll("button")].find((b) => b.textContent.includes(name))?.getBoundingClientRect(); return b && [b.x + b.width / 2, b.y + b.height / 2]; }, name)).jsonValue();
+  const title = () => page.evaluate(() => document.querySelector(".card h1")?.textContent), waits = async (id) => (await decision(id)).status === "pending";
+  const list = async () => { await page.evaluate(() => { page = "list"; draw(); }); };
+
+  for (const [by, press] of Object.entries(chrome ? { mouse, finger } : { mouse })) {
+    // A new card pushes the rows down, so another card now lies under the finger.
+    const one = await card({ title: `${by} one`, options: yesNo });
+    await page.getByText(`${by} one`).waitFor(); await page.waitForTimeout(300);
+    await press.down(...await at(`${by} one`));
+    const two = await card({ title: `${by} two`, options: yesNo });
+    await soon(() => page.evaluate((id) => data.cards.some((c) => c.id === id), two.request_id), true); await page.waitForTimeout(100);
+    await press.up();
+    await soon(title, `${by} one`);
+    await list(); await page.getByText(`${by} two`).waitFor();
+
+    // An alert opens another card, with its own Approve in the same place.
+    await page.getByText(`${by} one`).click(); await soon(title, `${by} one`);
+    await press.down(...await at("Approve"));
+    await page.evaluate((id) => nodEvent("show", id), two.request_id); await page.waitForTimeout(300);
+    await press.up();
+    assert.equal((await answered(one.request_id)).decision.option_id, "approve");
+    assert.ok(await waits(two.request_id));
+    await soon(title, `${by} two`);
+
+    // A finger that slides off presses nothing, and one that stays down can't hold up the screen for good.
+    await press.down(...await at("Approve")); await page.evaluate(() => { page = "list"; draw(); });
+    assert.equal(await title(), `${by} two`);
+    if (by === "mouse") await page.mouse.move(195, 300); else await chrome.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+    if (by === "mouse") await press.up();
+    await soon(title, undefined);
+    const three = await card({ title: `${by} three`, options: yesNo });
+    await page.getByText(`${by} two`).click(); await soon(title, `${by} two`);
+    await press.down(...await at("Approve")); await page.evaluate((id) => nodEvent("show", id), three.request_id);
+    await page.waitForTimeout(5300); assert.equal(await title(), `${by} three`);
+    await press.up(); await page.waitForTimeout(700);
+    assert.ok(await waits(two.request_id)); assert.ok(await waits(three.request_id));
+
+    // The next tap counts again, and so does the keyboard.
+    await page.getByRole("button", { name: "Approve" }).click(); await answered(three.request_id);
+    await page.evaluate((id) => nodEvent("show", id), two.request_id); await soon(title, `${by} two`);
+    await soon(async () => { await page.evaluate(() => document.querySelector("footer .btn.no")?.focus()); await page.keyboard.press("Enter"); return waits(two.request_id); }, false); // again if a redraw took the focus
+    assert.equal((await answered(two.request_id)).decision.option_id, "reject");
+    await list();
+  }
+  assert.deepEqual(errors, []);
+});
+
+// Last, because its cards make every later reload slow.
 test("a huge or crafted card stays quick, and shows all its text", async () => {
   const { page, errors } = await device(18942, "ios", { width: 390, height: 844 });
   const MB = 1.9e6, fill = (text, size) => text.repeat(Math.ceil(size / text.length)).slice(0, size), many = (n, make) => Array.from({ length: n }, (_, i) => make(i));
@@ -539,7 +595,7 @@ test("a huge or crafted card stays quick, and shows all its text", async () => {
       t = performance.now(); const box = h("div", {}, Markdown.render(full.body_markdown, ui)); return [check, performance.now() - t, !full.body_markdown.startsWith("[[") || box.textContent.replace(/\s/g, "").length >= full.body_markdown.replace(/\s/g, "").length];
     }, c);
     if (process.env.TIMES) console.log(name.padEnd(28), Math.round(check), Math.round(shown));
-    if (check > 1500 || shown > 1500) slow.push([name, Math.round(check), Math.round(shown)]);
+    if (check > 1500 * PATIENCE || shown > 1500 * PATIENCE) slow.push([name, Math.round(check), Math.round(shown)]);
     assert.ok(whole, name + " lost text");
   }
   assert.deepEqual(slow, []);
@@ -564,7 +620,7 @@ test("a huge or crafted card stays quick, and shows all its text", async () => {
       const t = performance.now(); nodEvent("show", id); await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
       return document.querySelector("article > h1").textContent === title && document.querySelector("article").textContent.includes("END") ? performance.now() - t : Infinity;
     }, [made.request_id, "Endless " + n]);
-    assert.ok(took < 3000, `card ${n} took ${took} ms`);
+    assert.ok(took < 3000 * PATIENCE, `card ${n} took ${took} ms`);
     await api("POST", `/api/v1/requests/${made.request_id}/cancel`, null, issuer);
   }
   assert.deepEqual(errors, []);

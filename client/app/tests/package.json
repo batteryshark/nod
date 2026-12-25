@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test --test-concurrency=1"
+    "test": "node --test --test-concurrency=1",
+    "posttest": "[ -z \"$CI\" ] || { playwright install --with-deps webkit && BROWSER=webkit node --test --test-concurrency=1; }"
   },
   "devDependencies": {
     "playwright": "1.56.1"
