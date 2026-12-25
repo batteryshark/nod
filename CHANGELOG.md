@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.1.1 - 2026-12-24
+
+Full notes: [docs/release-notes/v2.1.1.md](docs/release-notes/v2.1.1.md)
+
+- The number on the iPhone's icon stays right while Nod is closed.
+- Cards show all their text, and buttons say whether they approve or reject.
+- A `dedupe_key` never returns a different card that waits for an answer.
+
 ## v2.1.0 - 2026-12-24
 
 - **Security:** only an admin puts someone in a channel. Before, anyone paired with the server could join any channel.
