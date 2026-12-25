@@ -39,10 +39,37 @@ jobs:
           npx playwright install --with-deps chromium
           npm test
 
+  mac-server:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/build-mac-server
+      - run: tar -czf mac-server.tar.gz target/*-apple-darwin/release/nod-{server,verify}
+      - uses: actions/upload-artifact@v5
+        with:
+          name: mac-server
+          path: mac-server.tar.gz
+          if-no-files-found: error
+
   macos:
+    needs: mac-server
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: mac-server
+      - name: The server built on Linux runs on a Mac
+        run: |
+          tar -xzf mac-server.tar.gz
+          built=$PWD/target/$(uname -m | sed s/arm64/aarch64/)-apple-darwin/release
+          "$built/nod-verify" --help 2>&1 | grep -q '^usage: nod-verify'
+          mkdir "$RUNNER_TEMP/nod" && cd "$RUNNER_TEMP/nod"
+          NOD_ADMIN_TOKEN=$(openssl rand -hex 24) NOD_BIND=127.0.0.1:8767 "$built/nod-server" &
+          curl -fsS --retry 20 --retry-delay 1 --retry-connrefused http://127.0.0.1:8767/health
+          kill $!
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked

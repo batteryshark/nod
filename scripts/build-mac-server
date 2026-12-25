@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Build nod-server and nod-verify for both kinds of Mac on Linux: target/<target>/release/. Needs rustup and clang.
+#
+# Nothing here comes from Xcode, whose licence allows its SDK only on a Mac. The C headers and the list of what macOS's
+# system library offers come with Zig. Of the two Apple frameworks the server uses, the linker needs only the names below.
+# If a dependency starts to use another function, the build stops with "undefined symbol": check that macOS 11 has it, and
+# add it.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+targets=(aarch64-apple-darwin x86_64-apple-darwin)
+core_foundation=(_CFArrayCreate _CFDataCreate _CFDateCreate _CFErrorCopyDescription _CFErrorGetCode _CFRelease
+  _CFStringCreateWithBytes _CFStringGetBytes _CFStringGetCStringPtr _CFStringGetLength
+  _kCFAbsoluteTimeIntervalSince1970 _kCFAllocatorDefault _kCFTypeArrayCallBacks)
+security=(_SecCertificateCopySubjectSummary _SecCertificateCreateWithData _SecCopyErrorMessageString _SecPolicyCreateSSL
+  _SecTrustCreateWithCertificates _SecTrustEvaluateWithError _SecTrustSetAnchorCertificates
+  _SecTrustSetAnchorCertificatesOnly _SecTrustSetOCSPResponse _SecTrustSetVerifyDate)
+zig=https://files.pythonhosted.org/packages/3e/ed/7b79023aa27ceb5d461ecf761181e7c33c57bbc1a6256a39535d1c7083d2/ziglang-0.16.0-py3-none-manylinux_2_12_x86_64.manylinux2010_x86_64.musllinux_1_1_x86_64.whl
+zig_sha256=9fcda73f62b851dd72a54b710ad40a209896db14cfb13649e62191243556342b
+
+rustup target add "${targets[@]}"
+rustup component add llvm-tools
+tools="$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin"
+
+sdk="$(mktemp -d)"
+trap 'rm -rf "$sdk"' EXIT
+curl -fsSL "$zig" -o "$sdk/zig.zip"
+sha256sum -c --quiet <<< "$zig_sha256  $sdk/zig.zip"
+python3 -I - "$sdk" <<'PY'
+import pathlib, sys, zipfile
+sdk = pathlib.Path(sys.argv[1])
+with zipfile.ZipFile(sdk / "zig.zip") as zig:
+    for name in zig.namelist():
+        for ours, theirs in (("usr/include/", "ziglang/lib/libc/include/any-darwin-any/"), ("usr/lib/", "ziglang/lib/libc/darwin/")):
+            if name.startswith(theirs) and not name.endswith("/"):
+                file = sdk / ours / name.removeprefix(theirs)
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(zig.read(name))
+PY
+ln -s libSystem.tbd "$sdk/usr/lib/libc.tbd"
+ln -s libSystem.tbd "$sdk/usr/lib/libm.tbd"
+
+# What a library offers, in the linker's own text format.
+offers() { # file install-name symbol...
+  local file="$sdk/$1" name="$2" on='[ x86_64-macos, arm64-macos ]'
+  shift 2
+  mkdir -p "$(dirname "$file")"
+  { printf -- "--- !tapi-tbd\ntbd-version: 4\ntargets: %s\ninstall-name: '%s'\n" "$on" "$name"
+    [[ $# = 0 ]] || printf 'exports:\n  - targets: %s\n    symbols: [ %s ]\n' "$on" "$(IFS=,; echo "$*")"
+    echo ...; } > "$file"
+}
+frameworks=System/Library/Frameworks
+offers "$frameworks/CoreFoundation.framework/CoreFoundation.tbd" "/$frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" "${core_foundation[@]}"
+offers "$frameworks/Security.framework/Security.tbd" "/$frameworks/Security.framework/Versions/A/Security" "${security[@]}"
+offers usr/lib/libiconv.tbd /usr/lib/libiconv.2.dylib  # Rust asks for it and uses nothing from it
+
+export SDKROOT="$sdk" RUSTFLAGS="-Clinker-flavor=ld64.lld -Clinker=rust-lld"
+for target in "${targets[@]}"; do
+  export "CC_${target//-/_}=clang" "AR_${target//-/_}=$tools/llvm-ar" "RANLIB_${target//-/_}=$tools/llvm-ar s"
+done
+cargo build --release --locked "${targets[@]/#/--target=}" -p nod-server -p nod-verify
