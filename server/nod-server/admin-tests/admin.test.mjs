@@ -6,6 +6,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import { chromium } from "playwright";
 
@@ -91,7 +92,7 @@ test("searches and pages through every card and updates by itself", async () => 
 
 test("adds, moves, replaces and removes a sender, one token per channel", async () => {
   await button("Add sender").click(); await button("Create token").click(); await sees("Give it a name.");
-  await page.getByLabel("Name", { exact: true }).fill("door-bell"); await page.getByRole("radio", { name: "New channel" }).check(); await page.getByPlaceholder("Channel name").fill("Front door");
+  await page.getByLabel("Name", { exact: true }).fill("door-bell"); await page.getByRole("radio", { name: "New channel" }).check(); await page.getByLabel("Channel name").fill("Front door");
   await button("Create token").click(); await sees("door-bell can send cards");
   await button("Done").click(); await sees("You haven't copied the token");
   await button("Copy as settings").click(); await said("Copied the address and token");
@@ -99,14 +100,36 @@ test("adds, moves, replaces and removes a sender, one token per channel", async 
   const card = { title: "Someone at the door", channel_id: "whatever" };
   assert.equal((await send(token, card)).request.channel_id, "front-door"); await sees("Its card arrived."); await button("Done").click();
 
-  await page.locator("select").selectOption("default"); await said("Same token."); assert.equal((await send(token, card)).request.channel_id, "default");
-  await button("Undo").click(); await until(() => document.querySelector("select")?.value === "front-door");
+  await button("Move").click(); await page.getByRole("radio", { name: "Default" }).check(); await page.locator("dialog .main").click(); await said("Same token."); assert.equal((await send(token, card)).request.channel_id, "default");
+  await button("Undo").click(); await page.locator(".facts", { hasText: "Front door" }).waitFor();
   await button("Remove").click(); await said("Its token no longer works."); assert.equal((await send(token, card)).status, 401);
   await button("Undo").click(); await page.locator("h1", { hasText: "door-bell" }).waitFor(); assert.equal((await send(token, card)).status, 200);
   await button("New token").click(); await button("Replace token").click(); await sees("New token for door-bell"); await button("Copy token").click(); await said("Copied the token");
   assert.equal((await send(token, card)).status, 401); const fresh = await clipboard(); await button("Done").click();
   await nav("Front door").click(); await button("Delete").click(); await sees("door-bell sends here"); await page.locator("dialog .main").click(); await said("door-bell now sends to Default.");
   assert.equal((await send(fresh, card)).request.channel_id, "default");
+});
+
+test("adds and edits a channel by itself, and moves a sender into a new one", async () => {
+  await button("Add channel").click(); await page.locator("dialog .main").click(); await sees("Name the channel.");
+  await page.getByLabel("Channel name").fill("Default"); await page.locator("dialog .main").click(); await sees("There is already a channel called Default.");
+  await page.getByLabel("Emoji").fill("🏭"); await page.getByLabel("Channel name").fill("Factory"); await page.locator("dialog .main").click();
+  await page.locator("h1", { hasText: "🏭Factory" }).waitFor(); await sees("Nothing sends to this channel."); await page.locator(".facts", { hasText: "Goes to Robin's iPhone" }).waitFor();
+
+  await button("Edit Factory").click(); await page.getByLabel("Channel name").fill("Workshop"); await page.locator("dialog .main").click(); await page.locator("h1", { hasText: "Workshop" }).waitFor();
+  // The renamed channel is still "factory" underneath. A new Factory must not overwrite it.
+  await button("Add channel").click(); await page.getByLabel("Channel name").fill("Factory"); await page.locator("dialog .main").click(); await said("Added Factory");
+  const { channels } = await api("GET", "/api/v1/admin/channels"); assert.deepEqual(channels.map((c) => [c.id, c.name]).filter(([id]) => id.startsWith("factory")), [["factory-2", "Factory"], ["factory", "Workshop"]]);
+
+  const { token } = await api("POST", "/api/v1/admin/issuer-tokens", { name: "watchdog", channel_id: "factory" });
+  await nav("watchdog").click(); await button("Move").click(); await page.getByRole("radio", { name: "New channel" }).check();
+  await page.getByLabel("Channel name").fill("Watchdog"); await page.locator("dialog .main").click(); await said("watchdog now sends to Watchdog. Same token.");
+  assert.equal((await send(token, { title: "Runner is quiet" })).request.channel_id, "watchdog");
+
+  // A token from before channels had their own starts with nothing picked.
+  const db = new DatabaseSync(path.join(dir, "nod.sqlite")); db.exec("UPDATE issuer_tokens SET channel_id = NULL, scopes_json = '[\"requests:write:default\"]' WHERE name = 'watchdog'"); db.close();
+  await page.locator(".facts", { hasText: "whatever its script names" }).waitFor(); await button("Move").click(); await page.locator("dialog .main").click(); await sees("Pick a channel.");
+  await page.getByRole("radio", { name: "Watchdog" }).check(); await page.locator("dialog .main").click(); await said("watchdog now sends to Watchdog.");
 });
 
 test("adding a device needs a touch and ends with the keys copied", async () => {
