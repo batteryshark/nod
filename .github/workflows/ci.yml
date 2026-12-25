@@ -53,9 +53,11 @@ jobs:
           path: mac-server.tar.gz
           if-no-files-found: error
 
+  # The two jobs that need a Mac run for pull requests only, not again after the merge.
   macos:
+    if: github.event_name == 'pull_request'
     needs: mac-server
-    runs-on: macos-latest
+    runs-on: ${{ github.run_attempt == 2 && 'macos-26-intel' || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v5
@@ -97,7 +99,8 @@ jobs:
           npm test
 
   apple:
-    runs-on: xcode-27
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ github.run_attempt == 2 && 'macos-26-intel' || 'xcode-27' }}
     steps:
       - uses: actions/checkout@v5
       - name: iPhone

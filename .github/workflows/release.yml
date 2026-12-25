@@ -15,6 +15,11 @@ on:
   schedule:
     - cron: "17 9 3 * *"
   workflow_dispatch:
+    inputs:
+      intel:
+        description: Build the apps on an Intel Mac, as a second try does
+        type: boolean
+        default: false
 
 concurrency:
   group: release
@@ -24,6 +29,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+
+# The apps ask for an Apple silicon Mac first. GitHub is often out of those, so the second try asks for an Intel one, which has
+# Xcode 26. Apple takes iPhone apps from Xcode 26 until April 2027: by then the iphone job must stay on xcode-27.
 
 jobs:
   plan:
@@ -120,7 +128,7 @@ jobs:
     name: Mac app
     needs: plan
     if: needs.plan.outputs.mac == 'true'
-    runs-on: xcode-27
+    runs-on: ${{ (inputs.intel || github.run_attempt == 2) && 'macos-26-intel' || 'xcode-27' }}
     timeout-minutes: 90
     environment: release
     env:
@@ -166,7 +174,7 @@ jobs:
     name: iPhone app (TestFlight)
     needs: plan
     if: needs.plan.outputs.iphone == 'true'
-    runs-on: xcode-27
+    runs-on: ${{ (inputs.intel || github.run_attempt == 2) && 'macos-26-intel' || 'xcode-27' }}
     timeout-minutes: 90
     environment: release
     steps:
