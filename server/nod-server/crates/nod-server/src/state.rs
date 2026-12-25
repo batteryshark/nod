@@ -38,6 +38,7 @@ impl AppState {
         };
         state.spawn_maintenance();
         crate::services::push_delivery::spawn_worker(state.clone());
+        crate::services::push_delivery::spawn_badges(state.clone());
         Ok(state)
     }
 

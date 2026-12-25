@@ -209,8 +209,9 @@ const ui = {
   /* Your own machines' pictures just show. Loading any other tells that site you looked. */
   image(url, alt) {
     if (!url?.startsWith("https:")) return null;
-    if (!near(url) && !pictures.has(url)) return btn(`Load picture from ${new URL(url).hostname}`, () => { pictures.add(url); draw(); }, "act picture");
-    return h("img", { src: url, alt: alt || "", loading: "lazy", onclick: () => ui.open(url), onerror: (e) => e.target.replaceWith(h("span", { class: "note" }, `The picture from ${new URL(url).hostname} didn't load.`)) });
+    const words = alt && h("span", { class: "note" }, alt);
+    if (!near(url) && !pictures.has(url)) return [btn(`Load picture from ${new URL(url).hostname}`, () => { pictures.add(url); draw(); }, "act picture"), words];
+    return [h("img", { src: url, alt: alt || "", loading: "lazy", onclick: () => ui.open(url), onerror: (e) => e.target.replaceWith(h("span", { class: "note" }, `The picture from ${new URL(url).hostname} didn't load.`)) }), words];
   },
   code(text) {
     const copy = act("Copy", async () => { await nod.call("copy", { text }); copy.textContent = "Copied"; });
@@ -232,8 +233,8 @@ function cardPane() {
       c.image_url && ui.image(Markdown.safe(c.image_url), ""),
       h("div", { class: "md" }, Markdown.render(c.body_markdown || c.summary || "", ui)),
       c.fields.length > 0 && h("dl", {}, c.fields.map((f) => h("div", {}, h("dt", {}, f.label), h("dd", {}, f.value)))),
-      c.links.length > 0 && h("div", { class: "links" }, c.links.map((l) => btn(l.label, () => ui.open(l.url), "btn", { title: l.url }))),
-      rows(c))),
+      c.links.length > 0 && h("div", { class: "links" }, c.links.map((l) => btn([l.label, Markdown.goes(l.url)], () => ui.open(l.url), "btn", { title: l.url }))),
+      rows(c), h("div", { class: "end" }))),
     footer(c));
 }
 /* A lone Approve and Reject sit at the bottom, under the thumb, and either can carry a note. Every other choice is a
@@ -253,7 +254,9 @@ function choose(c, o) {
   const d = draft[c.id];
   answer(c, o, d && (!d.option || d.option === o.id) ? d.text.trim() : null);
 }
-const label = (c, o) => (armed === c.id + o.id ? `Tap again: ${o.label}` : o.label);
+/* A label is the sender's word. When it doesn't say what the signature will, the button does. */
+const says = (o) => o.label + (grants(o) && !/^approve\b/i.test(o.label) ? " (approves)" : refuses(o) && !/^reject\b/i.test(o.label) ? " (rejects)" : "");
+const label = (c, o) => (armed === c.id + o.id ? `Tap again: ${says(o)}` : says(o));
 function write(c, option) { draft[c.id] = draft[c.id] && draft[c.id].option === option ? undefined : { option, text: "" }; draw(); document.querySelector("[data-key=reply]")?.focus(); }
 const reply = (c, hint, typed) => h("textarea", { rows: 2, placeholder: hint, "aria-label": hint, "data-key": "reply",
   oninput: (e) => { draft[c.id].text = e.target.value; e.target.style.height = "auto"; e.target.style.height = e.target.scrollHeight + "px"; typed?.(e.target); } }, draft[c.id].text);
@@ -281,7 +284,7 @@ function footer(c) {
   if (!c.options.length) return h("footer", {}, btn("Clear", () => answer(c, { id: "dismiss" }), "btn wide", { disabled: busy.has(c.id) }));
   const { bar, rest } = split(c), noting = draft[c.id] && !draft[c.id].option;
   return h("footer", { class: bar.length > 1 ? "two" : bar.length ? null : "bare" },
-    rest.length > 0 && btn(bar.length ? `${rest.length} more ${rest.length > 1 ? "choices" : "choice"} below` : `See ${rest.length} choices`, () => document.querySelector(".choices").scrollIntoView({ block: "end", behavior: "smooth" }), "act more", { hidden: true }),
+    btn(!rest.length ? "More of this card below" : bar.length ? `${rest.length} more ${rest.length > 1 ? "choices" : "choice"} below` : `See ${rest.length} choices`, () => document.querySelector(rest.length ? ".choices" : ".card .end").scrollIntoView({ block: "end", behavior: "smooth" }), "act more", { hidden: true }),
     bar.some(signs) && h("div", { class: "say" }, noting ? [reply(c, "Sent with whichever you pick"), act("Remove", () => write(c, null))] : act("Add a note", () => write(c, null))),
     bar.map((o) =>
     btn([signs(o) && key(), label(c, o)], () => choose(c, o), "btn wide" + (grants(o) ? " main" : refuses(o) || o.destructive ? " no" : ""), { disabled: busy.has(c.id) })));
@@ -373,9 +376,10 @@ function draw() {
   root.className = page === "pair" ? "one" : rail() ? "two three" : wide() ? "two" : "one";
   root.replaceChildren(...(page === "pair" ? [main] : rail() ? [railPane(), listPane(), main] : wide() ? [listPane(), main] : [main || listPane()]));
   for (const el of root.querySelectorAll("[data-scroll]")) if (scrolls[el.dataset.scroll]) el.scrollTop = scrolls[el.dataset.scroll];
-  // On a long card the choices start out of sight, so say they are there until they are seen.
-  const choices = root.querySelector(".choices"), more = root.querySelector(".more");
-  if (choices && more) new IntersectionObserver(([seen]) => (more.hidden = seen.isIntersecting), { root: root.querySelector(".card .scroll"), rootMargin: "0px 0px -40px" }).observe(choices);
+  for (const table of root.querySelectorAll(".table")) if (table.scrollWidth > table.clientWidth) table.classList.add("tall");
+  // On a long card the choices, or the end of its text, start out of sight, so say so until they are seen.
+  const choices = root.querySelector(".choices"), goal = choices || root.querySelector(".card .end"), more = root.querySelector(".more");
+  if (goal && more) new IntersectionObserver(([seen]) => (more.hidden = seen.isIntersecting), { root: root.querySelector(".card .scroll"), rootMargin: choices ? "0px 0px -40px" : "0px" }).observe(goal);
   if (focus) { const el = root.querySelector(`[data-key="${focus}"]`); if (el) { el.focus(); if (at != null) try { el.setSelectionRange(at, end); } catch { /* not a text field */ } } }
 }
 addEventListener("keydown", (e) => {

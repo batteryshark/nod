@@ -206,6 +206,21 @@ pub async fn request_delivery_eligible(
         .bind(user_id).bind(request_id).fetch_one(pool).await?)
 }
 
+/// How many cards wait for this person: what `list_requests_for_device` calls pending.
+pub async fn waiting_count(pool: &SqlitePool, user_id: &str) -> Result<i64, ApiError> {
+    Ok(sqlx::query_scalar(
+        "SELECT COUNT(*) FROM requests e
+            JOIN request_recipients r ON r.request_id = e.id AND r.user_id = ?1
+            LEFT JOIN user_channel_subscriptions s ON s.channel_id = e.channel_id AND s.user_id = ?1
+            LEFT JOIN request_user_decisions d ON d.request_id = e.id AND d.user_id = ?1
+            WHERE e.status = 'pending' AND (e.explicit_recipients = 1 OR s.subscribed = 1)
+              AND (e.decision_resolution = 'shared' OR d.request_id IS NULL)",
+    )
+    .bind(user_id)
+    .fetch_one(pool)
+    .await?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,6 +255,7 @@ mod tests {
             .unwrap();
             samples.push(start.elapsed());
             assert_eq!(page.requests.len(), 300);
+            assert_eq!(waiting_count(&pool, "owner").await.unwrap(), 200);
             assert!(page
                 .requests
                 .iter()

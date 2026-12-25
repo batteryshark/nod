@@ -18,7 +18,16 @@ pub(crate) trait PushProvider: Send + Sync {
     /// The one app this provider may push to.
     fn bundle_id(&self) -> &str;
 
-    async fn push_request(&self, device: &Device, request: &DecisionRequest) -> anyhow::Result<()>;
+    /// `waiting` is the number on the app's icon: only the open app or an alert can change it.
+    async fn push_request(
+        &self,
+        device: &Device,
+        request: &DecisionRequest,
+        waiting: i64,
+    ) -> anyhow::Result<()>;
+
+    /// Changes the number and nothing else, when a card was handled somewhere else.
+    async fn push_badge(&self, device: &Device, waiting: i64) -> anyhow::Result<()>;
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -60,10 +69,22 @@ impl Push {
         self.provider_for(device).is_some()
     }
 
-    pub async fn send(&self, device: &Device, request: &DecisionRequest) -> anyhow::Result<()> {
+    pub async fn send(
+        &self,
+        device: &Device,
+        request: &DecisionRequest,
+        waiting: i64,
+    ) -> anyhow::Result<()> {
         match self.provider_for(device) {
-            Some(provider) => provider.push_request(device, request).await,
+            Some(provider) => provider.push_request(device, request, waiting).await,
             None => anyhow::bail!("push cannot reach this device"),
+        }
+    }
+
+    pub async fn send_badge(&self, device: &Device, waiting: i64) -> anyhow::Result<()> {
+        match self.provider_for(device) {
+            Some(provider) => provider.push_badge(device, waiting).await,
+            None => Ok(()),
         }
     }
 

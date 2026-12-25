@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use tokio::task::JoinSet;
+use tokio::{sync::broadcast::error::RecvError, task::JoinSet};
 
 use crate::{
     db,
@@ -50,6 +50,44 @@ pub(crate) fn spawn_worker(state: AppState) {
     });
 }
 
+/// The app sets the number on its icon only while it is open, so a card handled elsewhere needs a push of its own.
+/// One that gets lost isn't sent again: the next alert carries the number too.
+pub(crate) fn spawn_badges(state: AppState) {
+    let mut updates = state.sync.subscribe();
+    tokio::spawn(async move {
+        loop {
+            let update = match updates.recv().await {
+                Ok(update) => update,
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => return,
+            };
+            if !matches!(update.kind.as_str(), "resolved" | "cancelled" | "expired") {
+                continue;
+            }
+            for user_id in update.target_user_ids.unwrap_or_default() {
+                if let Err(error) = send_badges(&state, &user_id).await {
+                    tracing::warn!(%error, "failed to count the waiting cards");
+                }
+            }
+        }
+    });
+}
+
+async fn send_badges(state: &AppState, user_id: &str) -> anyhow::Result<()> {
+    let waiting = db::waiting_count(&state.pool, user_id).await?;
+    let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM devices WHERE user_id = ?")
+        .bind(user_id)
+        .fetch_all(&state.pool)
+        .await?;
+    for id in ids {
+        let device = db::get_device(&state.pool, &id).await?;
+        if let Err(error) = state.push.send_badge(&device, waiting).await {
+            tracing::warn!(%error, device_id = %device.id, "failed to update the number on an icon");
+        }
+    }
+    Ok(())
+}
+
 async fn deliver_bounded(state: &AppState, job: PushJob, timeout: Duration) {
     // Include preparation and persistence waits, not just the provider call.
     // Leave slack so this future is dropped before its lease can be reclaimed.
@@ -88,7 +126,7 @@ async fn deliver_inner(state: &AppState, mut job: PushJob, #[cfg(test)] fail_pre
         } else {
             result
         };
-        let (device, request) = match result {
+        let (device, request, waiting) = match result {
             Ok(Ok(target)) => target,
             Ok(Err(reason)) => {
                 record_status(state, &job, "skipped", Some(reason)).await;
@@ -104,7 +142,7 @@ async fn deliver_inner(state: &AppState, mut job: PushJob, #[cfg(test)] fail_pre
             tracing::error!(%error, "push attempt not recorded; refusing to send");
             return;
         }
-        let error = match send_to_provider(state, &device, &request).await {
+        let error = match send_to_provider(state, &device, &request, waiting).await {
             Ok(()) => {
                 record_status(state, &job, "accepted", None).await;
                 return;
@@ -140,14 +178,18 @@ async fn send_to_provider(
     state: &AppState,
     device: &Device,
     request: &DecisionRequest,
+    waiting: i64,
 ) -> anyhow::Result<()> {
-    tokio::time::timeout(Duration::from_secs(15), state.push.send(device, request))
-        .await
-        .map_err(|_| DeliveryFailure {
-            message: "push delivery timed out".to_string(),
-            retryable: true,
-            invalid_token: false,
-        })?
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        state.push.send(device, request, waiting),
+    )
+    .await
+    .map_err(|_| DeliveryFailure {
+        message: "push delivery timed out".to_string(),
+        retryable: true,
+        invalid_token: false,
+    })?
 }
 
 fn retryable_failure(error: &anyhow::Error) -> bool {
@@ -178,7 +220,7 @@ async fn clear_rejected_token(state: &AppState, job: &PushJob, device: &Device) 
 async fn prepare_delivery(
     state: &AppState,
     job: &PushJob,
-) -> Result<Result<(Device, DecisionRequest), &'static str>, crate::error::ApiError> {
+) -> Result<Result<(Device, DecisionRequest, i64), &'static str>, crate::error::ApiError> {
     let device = match db::get_device(&state.pool, &job.device_id).await {
         Ok(device) => device,
         Err(crate::error::ApiError::NotFound) => return Ok(Err("device removed")),
@@ -215,7 +257,8 @@ async fn prepare_delivery(
     if request.expires_at.is_some_and(|expiry| expiry <= now) {
         return Ok(Err("deadline passed"));
     }
-    Ok(Ok((device, request)))
+    let waiting = db::waiting_count(&state.pool, &device.user_id).await?;
+    Ok(Ok((device, request, waiting)))
 }
 
 #[cfg(test)]
@@ -236,6 +279,7 @@ mod tests {
 
     struct TestProvider {
         calls: AtomicUsize,
+        numbers: std::sync::Mutex<Vec<i64>>,
         active: AtomicUsize,
         maximum: AtomicUsize,
         failures: usize,
@@ -248,6 +292,7 @@ mod tests {
         fn new(failures: usize, invalid_token: bool) -> Self {
             Self {
                 calls: AtomicUsize::new(0),
+                numbers: Default::default(),
                 active: AtomicUsize::new(0),
                 maximum: AtomicUsize::new(0),
                 failures,
@@ -263,7 +308,17 @@ mod tests {
         fn bundle_id(&self) -> &str {
             "test.bundle"
         }
-        async fn push_request(&self, _: &Device, _: &DecisionRequest) -> anyhow::Result<()> {
+        async fn push_badge(&self, _: &Device, waiting: i64) -> anyhow::Result<()> {
+            self.numbers.lock().unwrap().push(waiting);
+            Ok(())
+        }
+        async fn push_request(
+            &self,
+            _: &Device,
+            _: &DecisionRequest,
+            waiting: i64,
+        ) -> anyhow::Result<()> {
+            self.numbers.lock().unwrap().push(waiting);
             let call = self.calls.fetch_add(1, Ordering::SeqCst);
             if self.panic_first && call == 0 {
                 panic!("simulated push task panic");
@@ -320,6 +375,33 @@ mod tests {
         .unwrap();
         tx.commit().await.unwrap();
         created.request_id
+    }
+
+    #[tokio::test]
+    async fn an_alert_and_a_card_handled_elsewhere_both_bring_the_waiting_count() {
+        let provider = Arc::new(TestProvider::new(0, false));
+        let (_dir, state) = test_state(provider.clone()).await;
+        let first = queued_request(&state, 1).await;
+        let second = queued_request(&state, 0).await;
+        for job in push_deliveries::claim_pushes(&state.pool, 2).await.unwrap() {
+            deliver(&state, job).await;
+        }
+        assert_eq!(*provider.numbers.lock().unwrap(), [2, 2]);
+
+        spawn_badges(state.clone());
+        for id in [first, second] {
+            crate::services::requests::cancel(&state, &id)
+                .await
+                .unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while provider.numbers.lock().unwrap().len() < 4 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(provider.numbers.lock().unwrap().last(), Some(&0));
     }
 
     #[tokio::test]

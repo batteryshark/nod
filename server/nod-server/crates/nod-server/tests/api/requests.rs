@@ -925,6 +925,41 @@ async fn request_list_limit_caps_handled_but_keeps_all_pending() {
     );
 }
 
+/// An answer counts only for the card it was given for, so a sender never gets
+/// an older card back in place of a different one that asks for approval.
+#[tokio::test]
+async fn dedupe_refuses_a_different_card_that_asks_for_approval() {
+    let app = TestApp::new().await;
+    let token = app.issuer_token().await;
+    let send = |body: serde_json::Value| {
+        app.request(Method::POST, "/api/v1/requests", Some(&token), Some(body))
+    };
+    let ask = |version: &str, expires_at: &str| {
+        json!({
+            "title": format!("Deploy {version}"), "dedupe_key": "deploy", "expires_at": expires_at,
+            "options": [{ "id": "approve", "label": "Approve", "kind": "approve" }]
+        })
+    };
+    let (status, first) = send(ask("v42", "2099-01-01T00:00:00Z")).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let (status, other) = send(ask("v43", "2099-01-01T00:00:00Z")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{other}");
+    // Asking for nothing doesn't get past it either.
+    let (status, alert) = send(json!({ "title": "Deploy v43", "dedupe_key": "deploy" })).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{alert}");
+    // A retry that only works out its deadline again is still the same card.
+    let (status, retry) = send(ask("v42", "2099-01-01T00:00:09Z")).await;
+    assert_eq!(status, StatusCode::OK, "{retry}");
+    assert_eq!(retry["request_id"], first["request_id"]);
+
+    // An alert that is still there stands for the newer one, as before.
+    let note = |title: &str| json!({ "title": title, "dedupe_key": "disk" });
+    let (_, first) = send(note("Disk 90% full")).await;
+    let (status, second) = send(note("Disk 91% full")).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["request_id"], first["request_id"]);
+}
+
 #[tokio::test]
 async fn dedupe_returns_existing_pending_request() {
     let app = TestApp::new().await;

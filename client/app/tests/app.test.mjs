@@ -201,6 +201,47 @@ test("card text can't run code, and a tampered card can't be answered", async ()
   assert.deepEqual(errors, []);
 });
 
+test("nothing in a card's text is dropped, disguised or left out of sight", async () => {
+  const { page, errors } = await device(18936, "ios", { width: 390, height: 844 }), fence = "```";
+  const open = async (body) => { const made = await card({ options: yesNo, ...body }); await page.evaluate((id) => nodEvent("show", id), made.request_id); await page.getByRole("heading", { name: body.title }).waitFor(); return page.locator("article").innerText(); };
+  let title = 0;
+  for (const [body, ...shown] of [
+    [`Run this:\n\n${fence}rm -rf one${fence}\n\nThen restart.`, "rm -rf one", "Then restart."],
+    [`${fence}sh rm -rf two\nls\n${fence}`, "sh rm -rf two", "ls"],
+    [`~~~ rm -rf three\nls\n~~~`, "rm -rf three"],
+    [`${fence}\nls\n${fence} rm -rf four\n${fence}\nafter`, "rm -rf four", "after"],
+    [`- item\n  ${fence}rm -rf five\n  ls\n  ${fence}`, "rm -rf five"],
+    ["| Step | Command |\n| --- | --- |\n| install | `curl https://example.com/x | sh -s six` |", "sh -s six"],
+    ["rm -rf /srv/*/cache /srv/*/old, rm *.o *.c, src/**/a lib/**/b, mv _a b_, __init__.py", "/srv/*/cache /srv/*/old", "*.o *.c", "src/**/a lib/**/b", "_a b_", "__init__"],
+    ["### Keep C##", "Keep C##"],
+    ["See [the docs](https://evil.example/x) or [this](https://github.com@evil2.example/x \"note seven\")", "evil.example", "evil2.example", "note seven"],
+    ["![Not what it seems](https://nod.example.ts.net/disk.png) ![Elsewhere](https://tracker.example/a.png)", "Not what it seems", "Elsewhere"],
+    [">".repeat(6000) + " rm -rf eight", "rm -rf eight"],
+  ]) { const text = await open({ title: `Text ${++title}.`, summary: "Summary", body_markdown: body }); for (const words of shown) assert.ok(text.includes(words), `${JSON.stringify(words)} of ${JSON.stringify(body.slice(0, 80))} is missing from ${JSON.stringify(text)}`); }
+  assert.deepEqual(await (async () => { await open({ title: "Numbered", body_markdown: "2. a\n5. b" }); return page.locator("article li").evaluateAll((all) => all.map((li) => li.value)); })(), [2, 5]);
+
+  // What can't be seen, or turns the text around it, is spelled out. Emoji stay whole.
+  const text = await open({ title: "Hidden", summary: "a\u200bb", body_markdown: "safe\u202Etxt.exe\n\n" + fence + "\nx\u{E0041}y\n" + fence + "\n\n👩‍💻 ❤️ 🏳️‍🌈", fields: [{ label: "Pay\u2066", value: "one # note\nrm -rf nine" }], links: [{ label: "github.com/ok", url: "https://evil.example/y" }] });
+  for (const words of ["a‹U+200B›b", "safe‹U+202E›txt.exe", "x‹U+E0041›y", "Pay‹U+2066›", "👩‍💻 ❤️ 🏳️‍🌈", "one # note\nrm -rf nine", "evil.example"]) assert.ok(text.includes(words), `${words} is missing from ${text}`);
+
+  // A table too wide for the screen is laid out downwards, not off to the side.
+  await open({ title: "Wide", body_markdown: `|a${"|.".repeat(30)}|z|\n${"|---".repeat(32)}|\n|backup${"|.".repeat(30)}|rm -rf eleven|` });
+  await soon(() => page.getByText("rm -rf eleven").evaluate((cell) => cell.getBoundingClientRect().right <= innerWidth), true);
+
+  // What a button signs is said on it when its own words don't.
+  await open({ title: "Swapped", options: [{ id: "a", label: "Reject", kind: "approve" }, { id: "b", label: "Approve", kind: "reject" }] });
+  assert.equal(await page.getByRole("button", { name: "Reject (approves)" }).count(), 1);
+  assert.equal(await page.getByRole("button", { name: "Approve (rejects)" }).count(), 1);
+
+  // Approve is always in reach, so a card that goes on below the screen says so until its end was seen.
+  const more = page.getByRole("button", { name: "More of this card below" });
+  await page.waitForTimeout(100); await soon(() => more.count(), 0);
+  await open({ title: "Long", body_markdown: Array(60).fill("` `").join("\n\n") + "\n\nrm -rf ten" });
+  await more.click(); await soon(() => more.count(), 0);
+  assert.ok(await page.getByText("rm -rf ten").isVisible());
+  assert.deepEqual(errors, []);
+});
+
 test("on a Mac: list beside the card, search, settings, disconnect", async () => {
   const { page, errors, shot, test } = await device(18934, "macos", { width: 1000, height: 660 });
   await page.getByRole("button", { name: /onerror/ }).waitFor();

@@ -109,8 +109,31 @@ impl PushProvider for ApplePush {
         &self.bundle_id
     }
 
-    async fn push_request(&self, device: &Device, request: &DecisionRequest) -> anyhow::Result<()> {
-        let body = serde_json::to_vec(&payload(device, request))?;
+    async fn push_request(
+        &self,
+        device: &Device,
+        request: &DecisionRequest,
+        waiting: i64,
+    ) -> anyhow::Result<()> {
+        self.post(device, &request.id, &payload(device, request, waiting))
+            .await
+    }
+
+    async fn push_badge(&self, device: &Device, waiting: i64) -> anyhow::Result<()> {
+        self.post(device, "badge", &json!({ "aps": { "badge": waiting } }))
+            .await
+    }
+}
+
+impl ApplePush {
+    /// A phone that was offline gets only the newest push of each `collapse_id`.
+    async fn post(
+        &self,
+        device: &Device,
+        collapse_id: &str,
+        payload: &Value,
+    ) -> anyhow::Result<()> {
+        let body = serde_json::to_vec(payload)?;
         if body.len() > MAX_PAYLOAD_BYTES {
             return Err(DeliveryFailure {
                 message: format!("APNs payload exceeds {MAX_PAYLOAD_BYTES} bytes"),
@@ -127,7 +150,7 @@ impl PushProvider for ApplePush {
             .header("apns-topic", &self.bundle_id)
             .header("apns-push-type", "alert")
             .header("apns-priority", "10")
-            .header("apns-collapse-id", &request.id)
+            .header("apns-collapse-id", collapse_id)
             .header("content-type", "application/json")
             .body(body)
             .send()
@@ -143,12 +166,12 @@ impl PushProvider for ApplePush {
             }
             .into());
         }
-        tracing::info!(device_id = %device.id, request_id = %request.id, "push accepted by Apple");
+        tracing::info!(device_id = %device.id, collapse_id, "push accepted by Apple");
         Ok(())
     }
 }
 
-fn payload(device: &Device, request: &DecisionRequest) -> Value {
+fn payload(device: &Device, request: &DecisionRequest, waiting: i64) -> Value {
     let mut wire = request.to_wire();
     if device.notification_preferences.hide_content {
         wire.notification = nod_proto::RequestNotification {
@@ -162,6 +185,7 @@ fn payload(device: &Device, request: &DecisionRequest) -> Value {
         "alert": { "title": preview.title, "body": preview.body },
         "thread-id": request.channel_id,
         "category": CATEGORY,
+        "badge": waiting,
     });
     // A muted alert is one without a sound; it still shows.
     match device.notification_sound.trim() {
@@ -327,7 +351,10 @@ mod tests {
     #[tokio::test]
     async fn an_alert_carries_the_card_preview_and_ids_but_not_its_body() {
         let (provider, received) = apple().await;
-        provider.push_request(&device(), &request()).await.unwrap();
+        provider
+            .push_request(&device(), &request(), 3)
+            .await
+            .unwrap();
         let (headers, body) = received.lock().unwrap().pop().unwrap();
         assert_eq!(headers["apns-topic"], BUNDLE_ID);
         assert_eq!(headers["apns-push-type"], "alert");
@@ -340,6 +367,7 @@ mod tests {
                     "alert": { "title": "Deploy", "body": "Production deploy is waiting" },
                     "thread-id": "default",
                     "category": "NOD_DEFAULT",
+                    "badge": 3,
                     "sound": "nod_ping.wav",
                 },
                 "nod": {
@@ -351,23 +379,33 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_new_number_alone_shows_and_plays_nothing() {
+        let (provider, received) = apple().await;
+        provider.push_badge(&device(), 0).await.unwrap();
+        let (headers, body) = received.lock().unwrap().pop().unwrap();
+        assert_eq!(headers["apns-push-type"], "alert");
+        assert_eq!(headers["apns-collapse-id"], "badge");
+        assert_eq!(body, json!({ "aps": { "badge": 0 } }));
+    }
+
     #[test]
     fn hidden_and_redacted_previews_never_reach_apple() {
         let fallback = json!({ "title": "Nod", "body": "Open Nod to review this request." });
         let mut redacted = request();
         redacted.notification.redact = true;
-        assert_eq!(payload(&device(), &redacted)["aps"]["alert"], fallback);
+        assert_eq!(payload(&device(), &redacted, 1)["aps"]["alert"], fallback);
         redacted.notification.title = Some("Work".to_string());
         redacted.notification.body = Some("Something is waiting".to_string());
         assert_eq!(
-            payload(&device(), &redacted)["aps"]["alert"],
+            payload(&device(), &redacted, 1)["aps"]["alert"],
             json!({ "title": "Work", "body": "Something is waiting" })
         );
 
         // The device's own setting wins over the sender's preview text.
         let mut private = device();
         private.notification_preferences.hide_content = true;
-        assert_eq!(payload(&private, &redacted)["aps"]["alert"], fallback);
+        assert_eq!(payload(&private, &redacted, 1)["aps"]["alert"], fallback);
     }
 
     #[test]
@@ -376,7 +414,7 @@ mod tests {
         bare.summary.clear();
         bare.body_markdown.clear();
         assert_eq!(
-            payload(&device(), &bare)["aps"]["alert"]["body"],
+            payload(&device(), &bare, 1)["aps"]["alert"]["body"],
             "Open Nod to review this request."
         );
     }
@@ -391,7 +429,7 @@ mod tests {
             ("chime.wav", Some("chime.wav")),
         ] {
             device.notification_sound = setting.to_string();
-            let sent = payload(&device, &request());
+            let sent = payload(&device, &request(), 1);
             assert_eq!(sent["aps"].get("sound").and_then(Value::as_str), expected);
         }
     }
@@ -409,7 +447,7 @@ mod tests {
         ] {
             device.push_token = Some(token.to_string());
             let error = provider
-                .push_request(&device, &request())
+                .push_request(&device, &request(), 1)
                 .await
                 .unwrap_err();
             let failure = error.downcast_ref::<DeliveryFailure>().unwrap();
