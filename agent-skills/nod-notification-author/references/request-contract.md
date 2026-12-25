@@ -79,7 +79,9 @@ Quorum:
 Option fields:
 
 - `id`: ASCII slug, unique within the request.
-- `label`: human-facing button label, required.
+- `label`: human-facing button label, required. An `approve` label starts with
+  "Approve", a `reject` label with "Reject", and no other label uses those words.
+  Anything else is refused with 400.
 - `description`: optional line under the label. Use it when a choice needs explaining,
   instead of describing the choices in the body.
 - `kind`: one of `approve`, `approve_with_text`, `reject`,

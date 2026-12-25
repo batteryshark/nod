@@ -103,7 +103,7 @@ requests.
 curl -sS -X POST "$NOD_BASE_URL/api/v1/requests" \
   -H "Authorization: Bearer $NOD_ISSUER_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"channel_id":"default","title":"Deploy to prod?","summary":"v1.0.0 is ready","options":[{"id":"approve","label":"Ship it","kind":"approve"},{"id":"reject","label":"Hold","kind":"reject"}]}'
+  -d '{"channel_id":"default","title":"Deploy to prod?","summary":"v1.0.0 is ready","options":[{"id":"approve","label":"Approve","kind":"approve"},{"id":"reject","label":"Reject","kind":"reject"}]}'
 ```
 
 The request should appear on enrolled clients. The decision response is stored

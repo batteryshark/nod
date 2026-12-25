@@ -255,8 +255,8 @@ function choose(c, o) {
   const d = draft[c.id];
   answer(c, o, d && (!d.option || d.option === o.id) ? d.text.trim() : null);
 }
-/* A label is the sender's word. When it doesn't say what the signature will, the button does. */
-const says = (o) => o.label + (grants(o) && !/^approve\b/i.test(o.label) ? " (approves)" : refuses(o) && !/^reject\b/i.test(o.label) ? " (rejects)" : "");
+/* The server refuses a label that doesn't say what gets signed. A button never relies on that. */
+const says = (o) => grants(o) && !/^approve\b(?![^]*reject)/i.test(o.label) ? "Approve" : refuses(o) && !/^reject\b(?![^]*approv)/i.test(o.label) ? "Reject" : o.label;
 const label = (c, o) => (armed === c.id + o.id ? `Tap again: ${says(o)}` : says(o));
 function write(c, option) { draft[c.id] = draft[c.id] && draft[c.id].option === option ? undefined : { option, text: "" }; draw(); document.querySelector("[data-key=reply]")?.focus(); }
 const reply = (c, hint, typed) => h("textarea", { rows: 2, placeholder: hint, "aria-label": hint, "data-key": "reply",

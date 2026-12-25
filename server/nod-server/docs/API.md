@@ -143,6 +143,9 @@ request details are suppressed in redacted native alerts; full content remains
 in the authenticated inbox. Personal device `hide_content` overrides even the
 issuer's supplied preview text.
 
+An approve option's label starts with "Approve", a reject option's with "Reject", and no other label uses those words.
+Any other label is refused with 400. Use `custom` for a choice that permits nothing, such as "In an hour".
+
 `description` puts a line under an option, and `"style": "recommended"` marks the one you would pick.
 
 `request.card` is the whole card as one JSON string, written once by the server. A device signs

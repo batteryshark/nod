@@ -228,13 +228,13 @@ test("nothing in a card's text is dropped, disguised or left out of sight", asyn
   await open({ title: "Wide", body_markdown: `|a${"|.".repeat(30)}|z|\n${"|---".repeat(32)}|\n|backup${"|.".repeat(30)}|rm -rf eleven|` });
   await soon(() => page.getByText("rm -rf eleven").evaluate((cell) => cell.getBoundingClientRect().right <= innerWidth), true);
 
-  // What a button signs is said on it when its own words don't.
-  await open({ title: "Swapped", options: [{ id: "a", label: "Reject", kind: "approve" }, { id: "b", label: "Approve", kind: "reject" }] });
-  assert.equal(await page.getByRole("button", { name: "Reject (approves)" }).count(), 1);
-  assert.equal(await page.getByRole("button", { name: "Approve (rejects)" }).count(), 1);
+  // The server refuses a label that hides what gets signed. If one gets through, the button says it anyway.
+  assert.deepEqual(await page.evaluate(() => [["Reject", "approve"], ["Approve, or reject", "approve"], ["Approve", "reject"], ["Approve for 15 minutes", "approve"], ["Later", "custom"]].map(([label, kind]) => says({ label, kind }))),
+    ["Approve", "Approve", "Reject", "Approve for 15 minutes", "Later"]);
 
   // Approve is always in reach, so a card that goes on below the screen says so until its end was seen.
   const more = page.getByRole("button", { name: "More of this card below" });
+  await open({ title: "Short" });
   await page.waitForTimeout(100); await soon(() => more.count(), 0);
   await open({ title: "Long", body_markdown: Array(60).fill("` `").join("\n\n") + "\n\nrm -rf ten" });
   await more.click(); await soon(() => more.count(), 0);

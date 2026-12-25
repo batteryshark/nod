@@ -90,12 +90,13 @@ These examples are request bodies for `POST /api/v1/requests`.
     { "label": "Current state", "value": "Monitoring after rollback" }
   ],
   "options": [
-    { "id": "ack", "label": "Acknowledged", "kind": "approve" },
+    { "id": "ack", "label": "Got it", "kind": "custom" },
     {
       "id": "ack_with_note",
-      "label": "Ack with note",
-      "kind": "approve_with_text",
-      "text_placeholder": "Optional handoff note"
+      "label": "Got it, with a note",
+      "kind": "custom",
+      "requires_text": true,
+      "text_placeholder": "Handoff note"
     }
   ],
   "expires_at": "2026-06-10T22:00:00.000Z"
@@ -113,7 +114,7 @@ Use `shared` when any one recipient can take ownership.
   "decision_resolution": "shared",
   "title": "Who can investigate elevated errors?",
   "summary": "First responder wins and owns the investigation",
-  "body_markdown": "Error rate is above threshold for the API. Approve only if you can start now.",
+  "body_markdown": "Error rate is above threshold for the API. Take it only if you can start now.",
   "fields": [
     { "label": "Service", "value": "api" },
     { "label": "Error rate", "value": "3.8 percent" }
@@ -122,8 +123,8 @@ Use `shared` when any one recipient can take ownership.
     { "label": "Dashboard", "url": "https://example.com/dashboards/api-errors" }
   ],
   "options": [
-    { "id": "take", "label": "I can take it", "kind": "approve" },
-    { "id": "pass", "label": "Cannot take it", "kind": "reject" }
+    { "id": "take", "label": "I can take it", "kind": "custom" },
+    { "id": "pass", "label": "Cannot take it", "kind": "custom" }
   ],
   "dedupe_key": "ops:api-errors:2026-06-10T16"
 }
@@ -194,8 +195,8 @@ If expires_at passes before quorum, stop or escalate.
     "body": "Open Nod to review an ops decision."
   },
   "options": [
-    { "id": "page", "label": "Page owner", "kind": "approve", "destructive": true },
-    { "id": "wait", "label": "Wait", "kind": "reject" }
+    { "id": "page", "label": "Approve paging", "kind": "approve", "destructive": true },
+    { "id": "wait", "label": "Reject", "kind": "reject" }
   ],
   "expires_at": "2026-06-10T16:45:00.000Z"
 }
@@ -215,8 +216,8 @@ If expires_at passes before quorum, stop or escalate.
     { "label": "Will stay on", "value": "Entry lamp" }
   ],
   "options": [
-    { "id": "turn_off", "label": "Turn off", "kind": "approve" },
-    { "id": "leave_on", "label": "Leave on", "kind": "reject" }
+    { "id": "turn_off", "label": "Turn off", "kind": "custom" },
+    { "id": "leave_on", "label": "Leave on", "kind": "custom" }
   ],
   "dedupe_key": "home:lights:downstairs:quiet"
 }
@@ -245,10 +246,10 @@ If expires_at passes before quorum, stop or escalate.
     "body": "Open Nod to review a requested action."
   },
   "options": [
-    { "id": "allow", "label": "Allow", "kind": "approve" },
+    { "id": "allow", "label": "Approve", "kind": "approve" },
     {
       "id": "deny_reason",
-      "label": "Deny with reason",
+      "label": "Reject with reason",
       "kind": "reject_with_text",
       "text_placeholder": "Tell the agent what to do instead"
     }

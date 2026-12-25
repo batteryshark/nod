@@ -60,7 +60,7 @@ async function main() {
   const ship = await card("releases", 4, { title: "Ship version 42 to everyone?", expires_at: new Date(Date.now() + 56.5 * MIN).toISOString(),
     body_markdown: "The canary has run for **30 minutes** with fewer errors than version 41. See [the changes](https://example.com/diff/42).\n\n![Errors per request, version 41 and 42](https://nod.example.ts.net/errors.png)\n\n### If you approve\n```\ndeploy --version 42 --to all\n```\n\n| | Now | After |\n| --- | --- | --- |\n| Servers on 42 | 1 | 12 |\n| Going back takes | | 2 minutes |\n\n- [x] Tests passed\n- [x] Database is backed up",
     fields: [{ label: "Service", value: "api-gateway" }, { label: "Asked by", value: "release-bot" }],
-    options: [...yesNo, { id: "half", label: "Half the servers first", kind: "approve", style: "recommended", description: "The rest follow in an hour if errors stay low." }, { id: "note", label: "Approve with a condition", kind: "approve_with_text" }, { id: "tonight", label: "Ask me tonight", kind: "custom" }] });
+    options: [...yesNo, { id: "half", label: "Approve half the servers first", kind: "approve", style: "recommended", description: "The rest follow in an hour if errors stay low." }, { id: "note", label: "Approve with a condition", kind: "approve_with_text" }, { id: "tonight", label: "Ask me tonight", kind: "custom" }] });
   // Say that Apple took each alert a second later: there is no real phone here.
   await new Promise((r) => setTimeout(r, 500));
   db.exec("UPDATE push_deliveries SET status = 'accepted', attempts = 1, error = NULL, updated_at = (SELECT strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '+1 second') FROM requests WHERE id = request_id)");

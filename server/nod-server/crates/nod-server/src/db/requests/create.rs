@@ -371,6 +371,12 @@ fn validate_options(options: &[RequestOption]) -> Result<(), ApiError> {
         if option.label.trim().is_empty() {
             return Err(ApiError::BadRequest("option label is required".to_string()));
         }
+        if !says_what_it_signs(option) {
+            return Err(ApiError::BadRequest(format!(
+                "option \"{}\": an approve label starts with \"Approve\", a reject label with \"Reject\", and no other label uses those words",
+                option.label
+            )));
+        }
         if !ids.insert(&option.id) {
             return Err(ApiError::BadRequest(
                 "option IDs must be unique".to_string(),
@@ -378,6 +384,18 @@ fn validate_options(options: &[RequestOption]) -> Result<(), ApiError> {
         }
     }
     Ok(())
+}
+
+/// People go by the button's words, and the signature goes by its kind, so the two have to agree.
+fn says_what_it_signs(option: &RequestOption) -> bool {
+    use crate::models::OptionKind::{Approve, ApproveWithText, Reject, RejectWithText};
+    let label = option.label.trim().to_lowercase();
+    let (approves, rejects) = (label.contains("approv"), label.contains("reject"));
+    match option.kind {
+        Approve | ApproveWithText => label.starts_with("approve") && !rejects,
+        Reject | RejectWithText => label.starts_with("reject") && !approves,
+        _ => !approves && !rejects,
+    }
 }
 
 struct IdempotencyBinding<'a> {
