@@ -27,9 +27,9 @@ CI runs these and compiles both Apple apps.
 ## Cutting it
 
 1. `scripts/prepare-release X.Y.Z` stamps the version and starts the notes. Write them, and the changelog entry.
-2. Open a pull request with it. **Merging it publishes the release**: GitHub builds the server and both apps, signs them, sends the
-   iPhone app to TestFlight, and publishes everything once it is all there. If a job fails, nothing is published; run it again
-   from the Actions page.
+2. Open a pull request with it. **Merging it publishes the release**: GitHub builds the server and publishes it, then adds the
+   signed Mac app and sends the iPhone app to TestFlight. The apps can come an hour later, because GitHub is often out of Macs;
+   it keeps asking by itself. If a server job fails, nothing is published; run it again from the Actions page.
 3. On the server's VM: `sudo nodctl update`.
 
 `client/app/tests/screens.mjs` makes the pictures in the README again.

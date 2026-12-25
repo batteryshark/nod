@@ -1,7 +1,8 @@
 name: Release
 
-# Merging a new version into main releases it: when no tag has the version in Cargo.toml, this builds everything, and the
-# last job publishes the release, which makes the tag. scripts/prepare-release makes that change.
+# Merging a new version into main releases it: when no tag has the version in Cargo.toml, this builds everything. Once the
+# server is built for every system, it publishes the release, which makes the tag. The Mac app joins the release when GitHub
+# has had a Mac free to build it. scripts/prepare-release makes that change.
 #
 # Run by hand it is a trial: it signs and notarizes the Mac app, and sends the iPhone app to TestFlight, without a release.
 # Once a month it renews the iPhone app if the newest release is old, because a TestFlight build stops after 90 days.
@@ -185,7 +186,7 @@ jobs:
 
   docker:
     name: server image (ghcr.io)
-    needs: [plan, server, mac]
+    needs: [plan, server]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -214,7 +215,7 @@ jobs:
           cache-to: type=gha,mode=max
 
   release:
-    needs: [plan, server, mac, docker]
+    needs: [plan, server, docker]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -222,6 +223,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v5
         with:
+          pattern: server-*
           path: dist
           merge-multiple: true
       - env:
@@ -230,3 +232,19 @@ jobs:
         run: |
           (cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS)
           gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "Nod $TAG" --notes-file "docs/release-notes/$TAG.md" --latest
+
+  # The app only offers itself as an update once this file is there. It isn't in SHA256SUMS: Apple's notarization covers it.
+  add-mac-app:
+    name: Mac app into the release
+    needs: [plan, mac, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: mac
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ needs.plan.outputs.tag }}" dist/*.dmg --clobber -R "$GITHUB_REPOSITORY"
