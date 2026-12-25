@@ -155,12 +155,15 @@ final class Shell: NSObject, ObservableObject {
       #endif
       return nil
     case "open":
-      guard let url = URL(string: args.url ?? ""), ["http", "https"].contains(url.scheme ?? "") else { return nil }
+      // The web, or a conversation in OpenChamber. Not its other links: `connect` pairs it with a server.
+      guard let url = URL(string: args.url ?? ""), ["http", "https"].contains(url.scheme ?? "")
+              || (url.scheme == "openchamber" && url.host() == "session") else { throw Trouble(message: "Nod doesn't open this kind of link.") }
       #if os(iOS)
-      await UIApplication.shared.open(url)
+      let opened = await UIApplication.shared.open(url)
       #else
-      NSWorkspace.shared.open(url)
+      let opened = NSWorkspace.shared.open(url)
       #endif
+      guard opened else { throw Trouble(message: "No app on this device opens this link.") }
       return nil
     case "alerts":
       await alertSettings()

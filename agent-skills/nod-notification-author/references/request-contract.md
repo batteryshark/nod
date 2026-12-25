@@ -17,7 +17,10 @@ Common optional fields:
 - `summary`: short scan line. If empty, Nod derives it from the first body line.
 - `body_markdown`: detailed body shown inside Nod clients.
 - `fields`: list of `{ "label": "...", "value": "...", "style": "..." }`.
-- `links`: list of `{ "label": "...", "url": "https://..." }`.
+- `links`: list of `{ "label": "...", "url": "https://..." }`. To open a
+  conversation in the OpenChamber app instead of a browser, use
+  `openchamber://session/<session id>`. No other scheme or OpenChamber link is
+  accepted. Links inside `body_markdown` stay http or https only.
 - `image_url`: optional image URL for clients that display one.
 - `notification`: APNs alert presentation controls.
 - `dedupe_key`: retry id for a pending request in the same channel.
