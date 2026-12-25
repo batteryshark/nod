@@ -187,7 +187,8 @@ final class Shell: NSObject, ObservableObject {
   private func answer(_ args: Args) async throws -> String {
     let pairing = try paired()
     guard let id = args.id, let option = args.option, let path = option.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
-          UUID(uuidString: id) != nil else { throw Trouble(message: "That card can't be answered.") }
+          // The id is one line of what gets signed. Foundation reads only up to a NUL, so the length counts too.
+          UUID(uuidString: id) != nil, id.utf8.count == 36 else { throw Trouble(message: "That card can't be answered.") }
     var body: [String: Any] = [:]
     body["text"] = args.text
     if let text = args.card {

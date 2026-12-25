@@ -351,6 +351,21 @@ fn rebuild_receipt_payload(
             if decision.answer_value.is_some() || request.answer_field.is_some() {
                 return Err(ReceiptError::UnexpectedAnswerValue);
             }
+            // The signed lines are joined by line breaks, so a line break inside a value could make the answer to
+            // one card read as an answer to another.
+            let values = [
+                payload_input.request_id,
+                payload_input.option_id,
+                payload_input.user_id,
+                payload_input.device_id,
+                payload_input.key_id,
+                payload_input.nonce,
+            ];
+            if values.iter().any(|value| value.contains(char::is_control)) {
+                return Err(ReceiptError::Payload(SigningError::InvalidValue(
+                    "control character in a signed value",
+                )));
+            }
             decision_signing_payload(payload_input)
         }
         Some(VALUE_DECISION_PAYLOAD_VERSION) => {
@@ -729,6 +744,50 @@ mod tests {
             match_request_digest(&request, &card_digest(&text)),
             Err(ReceiptError::RequestDigestMismatch { .. })
         ));
+    }
+
+    /// A dishonest server shows another card whose id carries line breaks, and the person refuses it. The lines they
+    /// signed must not pass for an approval of the card the sender asked about.
+    #[test]
+    fn a_refusal_of_a_crafted_card_is_not_an_approval_of_another() {
+        let mut asked = created_request();
+        // The sender's card says just what it asked; only the id, which the server picks, is odd.
+        asked.id = "0199aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee\0".to_string();
+        asked.request_id = asked.id.clone();
+        let commitment = asked
+            .signing
+            .as_ref()
+            .unwrap()
+            .recipients_commitment
+            .clone();
+        let text = crate::card_text(&asked, &commitment).unwrap();
+        asked.card = Some(text.clone());
+
+        let who = "user_id:owner\ndevice_id:device-1\nkey_id:key-1\nnonce:";
+        let mut shown = created_request();
+        shown.title = "Something harmless".to_string();
+        shown.id = format!(
+            "{}\nrequest_digest:{}\noption_id:approve\noption_kind:approve\n{who}x",
+            asked.id,
+            card_digest(&text)
+        );
+        let signer = new_signer("owner", "device-1", "key-1");
+        let refusal = sign_decision(&signer, &shown, "digest-of-shown", "reject", None, None);
+
+        let mut forged = refusal.clone();
+        forged.request_id = asked.id.clone();
+        forged.option_id = "approve".to_string();
+        forged.option_kind = OptionKind::Approve;
+        let signature = forged.signature.as_mut().unwrap();
+        signature.request_digest = card_digest(&text);
+        signature.nonce = format!(
+            "x\nrequest_digest:digest-of-shown\noption_id:reject\noption_kind:reject\n{who}nonce-1"
+        );
+        let result = verify(&asked, &forged, std::slice::from_ref(&signer.pinned));
+        assert!(
+            matches!(result, Err(ReceiptError::Payload(_))),
+            "{result:?}"
+        );
     }
 
     /// Frozen: a device signs this digest, so neither prefix nor hash may change.
