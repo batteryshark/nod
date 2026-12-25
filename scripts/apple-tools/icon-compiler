@@ -1,0 +1,11 @@
+#!/bin/bash
+# Xcode's icon compiler (actool), for the build service. accord compiles the catalog. xtool's own version answers the two
+# questions accord can't: which parts are downloaded later, and what the Swift names of the contents are. Those answers are
+# the same on every platform, though it only accepts the iPhone's.
+set -o pipefail
+here="$(dirname "$(readlink -f "$0")")"
+case " $* " in
+  *" --print-asset-tag-combinations "* | *" --generate-swift-asset-symbols "*)
+    "$here/../xtool/AppRun" _emulate actool "${@/#macosx/iphoneos}" ;;
+  *) "$here/accord" "$@" ;;
+esac | sed 's/com\.apple\.actool\./com.apple.icon-compiler./'  # the service wants the name of the program it started

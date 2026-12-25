@@ -48,6 +48,27 @@ NOD_APNS_DIRECT_ENVIRONMENT=production
 NOD_APNS_DIRECT_BUNDLE_ID=com.batteryshark.Boop
 ```
 
+## Building on Linux
+
+`scripts/build-apple-apps` builds both apps without a Mac, in under a minute, from the same Xcode project:
+`client/nod-apple/build/linux/Nod-<version>.ipa` and `.dmg`, unsigned. `scripts/send-apple-apps iphone` signs the iPhone app and
+uploads it to TestFlight; `scripts/send-apple-apps mac` signs and notarizes the Mac app. Each explains itself at the top. Releases
+don't use them yet.
+
+They need a private folder, `~/.local/share/apple-sdk` (or `$APPLE_SDK`), which must never go into a repository, an image or an
+upload:
+
+- `tools`: made by `scripts/apple-tools/install`, with fixed versions.
+- `Xcode.app`: the parts of Xcode that hold Apple's SDKs. Run this on a Mac with Xcode, with your Linux machine's name in place of
+  `LINUX`, and again after a new Xcode:
+
+```bash
+cd "$(xcode-select -p)/../.." && COPYFILE_DISABLE=1 tar --no-xattrs --exclude prebuilt-modules -czf - Contents/{Info,version}.plist Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/{swift,swift_static,clang} Contents/Developer/Platforms/{iPhoneOS,MacOSX}.platform/{Info.plist,version.plist,Developer/SDKs} | ssh LINUX 'mkdir -p ~/.local/share/apple-sdk && cd ~/.local/share/apple-sdk && rm -rf new && mkdir new && tar --warning=no-unknown-keyword -xzf - -C new && [ -d new/Contents/Developer/Platforms/iPhoneOS.platform ] && rm -rf Xcode.app && mv new Xcode.app'
+```
+
+The build doesn't have the network and signing doesn't need Xcode, so they can run in different places. For the iPhone app,
+signing makes a distribution certificate of its own the first time and keeps it in `~/.config/nod-signing`.
+
 ## Alerts
 
 An alert's text comes through Apple and isn't signed, so an alert only opens its card. Answers are given in the app.
