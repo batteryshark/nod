@@ -358,7 +358,8 @@ extension Shell: WKNavigationDelegate {
 
 extension Shell: UNUserNotificationCenterDelegate {
   nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent note: UNNotification) async -> UNNotificationPresentationOptions {
-    [.banner, .sound, .list]
+    // Some pushes only change the number on the icon, and the open app counts for itself.
+    note.request.content.title.isEmpty && note.request.content.body.isEmpty ? [] : [.banner, .sound, .list]
   }
   /// iOS closes the app if `done` is called off the main thread, which is what the async form of this method does.
   nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
