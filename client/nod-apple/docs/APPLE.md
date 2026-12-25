@@ -69,7 +69,7 @@ upload:
 cd "$(xcode-select -p)/../.." && COPYFILE_DISABLE=1 tar --no-xattrs --exclude prebuilt-modules -czf - Contents/{Info,version}.plist Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/{swift,swift_static,clang} Contents/Developer/Platforms/{iPhoneOS,MacOSX}.platform/{Info.plist,version.plist,Developer/SDKs} | ssh LINUX 'mkdir -p ~/.local/share/apple-sdk && cd ~/.local/share/apple-sdk && rm -rf new && mkdir new && tar --warning=no-unknown-keyword -xzf - -C new && [ -d new/Contents/Developer/Platforms/iPhoneOS.platform ] && rm -rf Xcode.app && mv new Xcode.app'
 ```
 
-The build doesn't have the network.
+The build doesn't have the network. The same commit with the same `NOD_BUILD_NUMBER` gives the same two apps, byte for byte.
 
 ## Alerts
 

@@ -22,7 +22,11 @@ for platform in iPhoneOS MacOSX; do
   [[ "${1:-}" = "$([[ $platform = MacOSX ]] && echo iphone || echo mac)" || -d "$XTL_XCODE_APP/Contents/Developer/Platforms/$platform.platform" ]] ||
     { echo "error: $XTL_XCODE_APP has no $platform SDK; client/nod-apple/docs/APPLE.md says how to get it" >&2; exit 1; }
 done
-work="$(mktemp -d)"
+# Two builds of the same commit come out the same, byte for byte. That takes a fixed folder, because its path ends up in the ID
+# that the linker gives a program, and no random order in Swift, because Info.plist is written in that order.
+work=/tmp/nod-apple-build
+export SWIFT_DETERMINISTIC_HASHING=1
+mkdir "$work"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$out"
 
