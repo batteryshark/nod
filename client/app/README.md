@@ -20,7 +20,7 @@ The page calls `nod.call(name, args)`, which returns a promise. A failure is an 
 
 | Call | Does |
 | --- | --- |
-| `start` | Returns `platform` (`ios`, `macos`), `version`, `deviceName`, `alerts` (`on`, `off`, `ask`), and if there are any: `paired.server`, `saved`, `show` (a card to open) and `link` (`server`, `code`) |
+| `start` | Returns `platform` (`ios`, `macos`), `version`, `deviceName`, `alerts` (`on`, `off`, `ask`), on a Mac `login` (whether Nod opens when it starts), and if there are any: `paired.server`, `saved`, `show` (a card to open) and `link` (`server`, `code`) |
 | `pair {server, code, name}` | Makes the keys, enrols, keeps the token to itself. Returns `paired` |
 | `unpair` | Forgets the token, the keys and the saved cards |
 | `api {method, path, body}` | One request to the server. Returns `status` and `body` |
@@ -28,6 +28,7 @@ The page calls `nod.call(name, args)`, which returns a promise. A failure is an 
 | `scan` | Phones: opens the camera and returns the `server` and `code` from the admin page's QR code, or nothing |
 | `save {text}` | Keeps the cards for the next start |
 | `badge {count, body}` | Shows the count, and removes alerts for cards not in `body`, the ids still waiting |
+| `login {on}` | Macs: opens Nod when the Mac starts, or stops that. Returns whether it does; without `on` it only looks |
 | `copy {text}`, `alerts` | Clipboard, the system's alert settings |
 | `open {url}` | Opens a web address in the browser, or an `openchamber://session/` link in OpenChamber. Fails for any other, or if no app opens it |
 

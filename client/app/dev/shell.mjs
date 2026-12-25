@@ -12,7 +12,7 @@ const web = new URL("../web/", import.meta.url);
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png" };
 const LABEL = Buffer.from("nod-composite-p256-mldsa65-v1");
 const pages = new Set();
-let scanned = null, pair = null, saved = null, socket = null, badge = 0, copied = "", opened = "", asked = [], deny = false;
+let scanned = null, pair = null, saved = null, socket = null, badge = 0, login = false, copied = "", opened = "", asked = [], deny = false;
 
 const emit = (name, value) => pages.forEach((page) => page.write(`data: ${JSON.stringify([name, value ?? null])}\n\n`));
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
@@ -41,7 +41,7 @@ function signature(payload, key) {
 }
 
 const calls = {
-  start: () => ({ platform, version: "dev", deviceName: platform === "ios" ? "Robin's iPhone" : "Studio Mac", alerts: "on", saved, paired: pair && { server: pair.server } }),
+  start: () => ({ platform, version: "dev", deviceName: platform === "ios" ? "Robin's iPhone" : "Studio Mac", alerts: "on", ...(platform === "macos" && { login }), saved, paired: pair && { server: pair.server } }),
   async pair({ server: base, code, name }) {
     base = (/^https?:/.test(base) ? base : "https://" + base).replace(/\/+$/, "");
     const key = { id: randomUUID(), p256: generateKeyPairSync("ec", { namedCurve: "P-256" }), mldsa: generateKeyPairSync("ml-dsa-65") };
@@ -67,7 +67,7 @@ const calls = {
     return server("POST", `/api/v1/requests/${id}/options/${encodeURIComponent(option)}`, body);
   },
   scan: () => scanned,
-  save: ({ text }) => { saved = text; }, badge: ({ count }) => { badge = count; }, copy: ({ text }) => { copied = text; }, open: ({ url }) => { opened = url; }, alerts() {},
+  save: ({ text }) => { saved = text; }, badge: ({ count }) => { badge = count; }, copy: ({ text }) => { copied = text; }, login: ({ on }) => (login = on ?? login), open: ({ url }) => { opened = url; }, alerts() {},
 };
 const BRIDGE = `window.nod = { async call(name, args) { const r = await fetch("/shell/" + name, { method: "POST", body: JSON.stringify(args ?? {}) }); const v = await r.json(); if (v.error) throw new Error(v.error); return v.value; } };
 new EventSource("/events").onmessage = (e) => { const [name, value] = JSON.parse(e.data); window.nodEvent?.(name, value); };`;
@@ -82,7 +82,7 @@ createServer(async (req, res) => {
     if (q.has("emit")) emit(q.get("emit"), JSON.parse(q.get("value") || "null"));
     if (q.has("scan")) scanned = JSON.parse(q.get("scan"));
     if (q.has("drop")) socket.close();
-    return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ badge, copied, opened, asked }));
+    return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ badge, login, copied, opened, asked }));
   }
   if (path.startsWith("/shell/")) {
     let text = "";

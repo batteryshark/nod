@@ -202,7 +202,7 @@ test("card text can't run code, and a tampered card can't be answered", async ()
 });
 
 test("on a Mac: list beside the card, search, settings, disconnect", async () => {
-  const { page, errors, shot } = await device(18934, "macos", { width: 1000, height: 660 });
+  const { page, errors, shot, test } = await device(18934, "macos", { width: 1000, height: 660 });
   await page.getByRole("button", { name: /onerror/ }).waitFor();
   const grant = await card({ ...GRANT, title: "Merge release 2.4 into main", expires_at: null }), question = await card(QUESTION);
   await page.getByRole("button", { name: /Merge release/ }).click();
@@ -250,8 +250,26 @@ test("on a Mac: list beside the card, search, settings, disconnect", async () =>
   await page.getByRole("combobox", { name: "Default" }).selectOption("off");
   await soon(() => page.locator(".rail .channel", { hasText: "Default" }).count(), 0);
   await page.getByRole("combobox", { name: "Default" }).selectOption("on"); await page.locator(".rail .channel", { hasText: "Default" }).waitFor();
+  const login = page.getByRole("switch", { name: "Open Nod when this Mac starts" });
+  assert.equal(await login.isChecked(), false); await login.click(); await soon(async () => (await test()).login, true); assert.equal(await login.isChecked(), true); await login.click(); await soon(async () => (await test()).login, false);
   await page.getByRole("button", { name: "Disconnect" }).click(); await page.getByRole("button", { name: "Tap again to disconnect" }).click();
   await page.getByRole("heading", { name: "Pair this device" }).waitFor();
   await soon(async () => (await api("GET", "/api/v1/admin/devices")).devices.some((d) => d.name === "Studio Mac" && !d.revoked_at), false);
+  assert.deepEqual(errors, []);
+});
+
+test("older handled cards come a page at a time, and none slip away", async () => {
+  const put = async (n, from) => { const { request_id } = await card({ title: `Reading ${n}` }, from); await api("POST", `/api/v1/requests/${request_id}/cancel`); };
+  for (let i = 1; i <= 130; i++) await put(i, i % 10 ? issuer : games);
+  const { page, errors, shot } = await device(18935, "ios", { width: 390, height: 844 });
+  const all = () => page.locator(".row.done", { hasText: "Reading" }).count(), more = page.getByRole("button", { name: "Show older" });
+  await page.getByRole("button", { name: "Handled" }).click(); await soon(all, 60);
+  await more.scrollIntoViewIfNeeded(); await shot("phone-older"); await more.click(); await soon(all, 120);
+  // New cards push old ones off the first page, but not off the screen.
+  await put(131, issuer); await put(132, issuer); await soon(all, 122);
+  await more.click(); await soon(all, 132); await soon(() => more.count(), 0);
+  // One channel pages through its own.
+  await page.getByRole("button", { name: /choose a channel/ }).click(); await page.locator(".menu .channel", { hasText: "Games" }).click();
+  await soon(all, 6); await more.click(); await soon(all, 13); await soon(() => more.count(), 0);
   assert.deepEqual(errors, []);
 });
