@@ -326,17 +326,22 @@ async fn reusable_pending_request(
     .await?;
     let Some(id) = id else { return Ok(None) };
     let pending = get_request_on(connection, &id).await?;
-    if (req.answer_field.is_some() || pending.answer_field.is_some())
-        && !same_value_card(req, &pending, recipients)
-    {
+    // An answer counts only for the card it was given for. Alerts ask nothing, so an older one may stand for a newer.
+    let asks = |options: &[RequestOption]| {
+        options
+            .iter()
+            .any(|option| option.kind != crate::models::OptionKind::Dismiss)
+    };
+    if (asks(&req.options) || asks(&pending.options)) && !same_card(req, &pending, recipients) {
         return Err(ApiError::Conflict(
-            "pending value request has different content".into(),
+            "a different card with this dedupe_key is still waiting for an answer".into(),
         ));
     }
     Ok(Some(pending))
 }
 
-fn same_value_card(
+/// All but the deadline, which a retry may work out again.
+fn same_card(
     req: &CreateDecisionRequest,
     pending: &DecisionRequest,
     recipients: &[String],
@@ -349,7 +354,6 @@ fn same_value_card(
         && req.links == pending.links
         && req.image_url == pending.image_url
         && normalized_notification(req.notification.clone()) == pending.notification
-        && req.expires_at == pending.expires_at
         && req.callback_url == pending.callback_url
         && normalize_options(req.options.clone()) == pending.options
         && recipients == pending.recipients

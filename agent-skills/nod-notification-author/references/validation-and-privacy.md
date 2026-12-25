@@ -15,8 +15,8 @@ curl -sS -X POST "$NOD_BASE_URL/api/v1/requests" \
 The create response returns `request_id`, `deduped`, and `request`. Save the
 whole body (`created.json`): it is the input `nod-verify` recomputes the digest
 from. If `deduped` is true, Nod returned an existing pending request for the
-same `channel_id` and `dedupe_key`; compare its `request` content with what
-you sent before treating its decision as yours.
+same `channel_id` and `dedupe_key`. When either card asks for an answer they
+must be the same card apart from `expires_at`; otherwise Nod answers 409.
 
 ## Read Or Wait For Decisions
 
