@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.2.0 - 2026-12-25
+
+Full notes: [docs/release-notes/v2.2.0.md](docs/release-notes/v2.2.0.md)
+
+- **Breaking for senders:** an approve label starts with "Approve", a reject label with "Reject".
+- Nod keeps trying to deliver an alert while its card waits.
+- Alerts stay when the app can't load, and spell out invisible characters.
+
 ## v2.1.1 - 2026-12-24
 
 Full notes: [docs/release-notes/v2.1.1.md](docs/release-notes/v2.1.1.md)
