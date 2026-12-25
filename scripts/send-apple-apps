@@ -1,23 +1,20 @@
 #!/usr/bin/env -S python3 -I
-"""Sign what scripts/build-apple-apps built, and send it to Apple, from Linux.
+"""Have what scripts/build-apple-apps built signed and sent to Apple. The keys are in the Tool Vault, another machine: it
+checks that the file is Nod, asks the owner on Nod, signs it and sends it. There is no other way, and no key here.
 
-  scripts/send-apple-apps iphone     sign the iPhone app and upload it to TestFlight
-  scripts/send-apple-apps mac        sign and notarize the Mac app: Nod-<version>.dmg is then ready for a release
+  scripts/send-apple-apps iphone          to TestFlight
+  scripts/send-apple-apps mac             to Apple's notary; Nod-<version>.dmg is then ready for a release
+  scripts/send-apple-apps wait iphone|mac    go on waiting for one that was already sent
+  scripts/send-apple-apps state           what was sent last, and what Apple said
 
-Both need the App Store Connect team key: ASC_KEY_PATH, ASC_KEY_ID and ASC_ISSUER_ID.
-
-The Mac app also needs the Developer ID certificate: DEVELOPER_ID_P12_PATH and DEVELOPER_ID_P12_PASSWORD.
-
-The iPhone app needs a distribution certificate of our own, because Apple signs with its own only for Xcode. The first time,
-this asks Apple for one and for the app's profile, which takes a key with the Admin role, and keeps both in
-~/.config/nod-signing (or $NOD_IPHONE_SIGNING). Apple allows a team only a few such certificates, so don't lose that folder.
+~/.config/toolvault holds the vault's address, `broker`, and this machine's token for it, `apple.token`.
 """
-import base64, hashlib, json, os, pathlib, plistlib, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.request, zipfile
+import base64, hashlib, io, json, os, pathlib, plistlib, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.request, zipfile
 
-API = "https://api.appstoreconnect.apple.com"
 repo = pathlib.Path(__file__).resolve().parent.parent
 out = repo / "client/nod-apple/build/linux"
 tools = pathlib.Path(os.environ.get("APPLE_SDK", "/")) / "tools"
+names = {"iphone": "Nod for iPhone", "mac": "Nod for Mac"}
 
 
 def run(*command, **more):
@@ -29,10 +26,6 @@ def run(*command, **more):
 
 def tool(name, *arguments):
     return run(tools / "bin" / name, *arguments, env={"PATH": os.environ["PATH"], "LD_LIBRARY_PATH": str(tools / "lib")})
-
-
-def need(name):
-    return os.environ.get(name) or sys.exit(f"error: {name} is not set")
 
 
 def info(app):
@@ -66,164 +59,98 @@ def pack_mac(app):
     return dmg
 
 
-# App Store Connect
+# The vault
 
 
-def token():
-    def part(data):
-        return base64.urlsafe_b64encode(data).rstrip(b"=")
-
-    now = int(time.time())
-    text = b".".join(part(json.dumps(x).encode()) for x in (
-        {"alg": "ES256", "kid": need("ASC_KEY_ID"), "typ": "JWT"},
-        {"iss": need("ASC_ISSUER_ID"), "iat": now, "exp": now + 900, "aud": "appstoreconnect-v1"}))
-    der = run("openssl", "dgst", "-sha256", "-sign", need("ASC_KEY_PATH"), input=text)
-    # openssl wraps the two numbers of the signature in DER; a token has them bare, 32 bytes each.
-    r = der[4:4 + der[3]]
-    s = der[6 + der[3]:]
-    return (text + b"." + part(b"".join(n[-32:].rjust(32, b"\0") for n in (r, s)))).decode()
-
-
-def apple(method, path, kind=None, id=None, attributes=None, **relationships):
-    body = None
-    if kind:
-        body = {"type": kind, "attributes": attributes or {}}
-        if id:
-            body["id"] = id
-        if relationships:
-            body["relationships"] = {name: {"data": data} for name, data in relationships.items()}
-        body = json.dumps({"data": body}).encode()
-    request = urllib.request.Request(API + path, body, {"Authorization": "Bearer " + token(), "Content-Type": "application/json"}, method=method)
+def call(path, arguments=None):
+    folder = pathlib.Path.home() / ".config/toolvault"
     try:
-        with urllib.request.urlopen(request) as answer:
-            return json.load(answer)["data"]
+        address, token = ((folder / name).read_text().strip() for name in ("broker", "apple.token"))
+    except OSError as error:
+        sys.exit(f"error: this machine isn't set up to ask the vault: {error}")
+    request = urllib.request.Request(address + path, None if arguments is None else json.dumps({"arguments": arguments}).encode(),
+                                     {"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as answer:
+            return json.load(answer)
     except urllib.error.HTTPError as error:
-        sys.exit(f"error: Apple refused {method} {path}: {error.code}\n{error.read().decode(errors='replace')}")
+        try:
+            return json.load(error)
+        except ValueError:
+            sys.exit(f"error: the vault answered {error.code}")
+    except OSError as error:
+        sys.exit(f"error: the vault did not answer: {error}")
 
 
-def one(path, name, value):
-    found = [item for item in apple("GET", f"{path}?filter[{name}]={value}") if item["attributes"][name] == value]
-    return found[0] if found else sys.exit(f"error: App Store Connect has nothing at {path} for {value}")
+def ask(operation, **arguments):
+    answer = call("/v1/actions/apple." + operation, arguments)
+    if answer.get("status") == "pending_approval":
+        print("Asked on Nod; waiting for the answer", flush=True)
+    while answer.get("status") == "pending_approval":
+        time.sleep(5)
+        answer = call(f"/v1/requests/{answer['request_id']}")
+    if answer.get("note"):
+        print("Note:", answer["note"])
+    result = answer.get("result")
+    if answer.get("status") != "ok" or not isinstance(result, dict) or result.get("error"):
+        sys.exit("error: " + (result.get("detail") if isinstance(result, dict) and result.get("detail") else f"not done: {json.dumps(answer)}"))
+    return result
 
 
-def ref(item):
-    return {"type": item["type"], "id": item["id"]}
+def send(app):
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as file:
+        for path in sorted(p for p in app.rglob("*") if p.is_file()):
+            file.write(path, pathlib.Path(app.name, path.relative_to(app)))
+    staged = ask("stage", archive=base64.b64encode(archive.getvalue()).decode())
+    del staged["state"]
+    print("\n".join(f"{name}: {value}" for name, value in staged.items()), flush=True)
+    ask("send", **staged)
 
 
-# The iPhone app
+def wait(kind):
+    said = None
+    for _ in range(240):
+        sent = ask("state")["sent"].get(names[kind]) or sys.exit(f"error: the vault never sent {names[kind]}")
+        if sent["detail"] != said:
+            said = sent["detail"]
+            print(f"{names[kind]} {sent['version']} ({sent['build']}): {said}", flush=True)
+        if sent["state"] == "accepted":
+            return sent["version"]
+        if sent["state"] not in ("working", "with_apple"):
+            sys.exit("error: it wasn't accepted")
+        time.sleep(15)
+    sys.exit(f"error: Apple is still checking after an hour; go on with scripts/send-apple-apps wait {kind}")
 
 
-def signing(identifier):
-    """The key with its certificate, and the profile that lets the app into TestFlight. Asks Apple for what is missing."""
-    folder = pathlib.Path(os.environ.get("NOD_IPHONE_SIGNING") or pathlib.Path.home() / ".config/nod-signing")
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.umask(0o077)
-    pem, saved, profile = folder / "distribution.pem", folder / "certificate.json", folder / "nod.mobileprovision"
-    if not pem.exists():
-        key = folder / "distribution.key"
-        if not key.exists():
-            run("openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", key)
-        request = run("openssl", "req", "-new", "-key", key, "-subj", "/CN=Nod").decode()
-        certificate = apple("POST", "/v1/certificates", "certificates", attributes={"csrContent": request, "certificateType": "DISTRIBUTION"})
-        saved.write_text(json.dumps(ref(certificate)))
-        pem.write_bytes(key.read_bytes() + run("openssl", "x509", "-inform", "DER", input=base64.b64decode(certificate["attributes"]["certificateContent"])))
-        key.unlink()
-    if subprocess.run(["openssl", "x509", "-checkend", "86400", "-noout", "-in", pem], stdout=subprocess.DEVNULL).returncode:
-        sys.exit(f"error: the certificate in {pem} has ended; move that file away and Apple gives a new one")
-    if not profile.exists() or read_profile(profile)["ExpirationDate"].timestamp() < time.time() + 86400:
-        made = apple("POST", "/v1/profiles", "profiles", attributes={"name": f"Nod TestFlight {int(time.time())}", "profileType": "IOS_APP_STORE"},
-                     bundleId=ref(one("/v1/bundleIds", "identifier", identifier)), certificates=[json.loads(saved.read_text())])
-        profile.write_bytes(base64.b64decode(made["attributes"]["profileContent"]))
-    return pem, profile
-
-
-def read_profile(path):
-    return plistlib.loads(run("openssl", "cms", "-verify", "-noverify", "-inform", "DER", "-in", path))
-
-
-def sign_iphone(app, pem, profile):
-    allowed = read_profile(profile)["Entitlements"]
-    wanted = plistlib.loads((repo / "client/nod-apple/Apps/NodIOS/NodIOS.entitlements").read_bytes().replace(b"$(APS_ENVIRONMENT)", b"production"))
-    # Without aps-environment a phone never gets an alert.
-    if missing := [name for name in wanted if allowed.get(name) != wanted[name]]:
-        sys.exit(f"error: the profile doesn't allow {', '.join(missing)}; turn it on for the app at developer.apple.com, then delete {profile}")
-    for name in ("application-identifier", "com.apple.developer.team-identifier", "get-task-allow", "beta-reports-active"):
-        if name in allowed:
-            wanted[name] = allowed[name]
-    if nested := [p.name for p in app.rglob("*") if p.suffix in (".framework", ".dylib", ".appex")]:
-        sys.exit(f"error: sign these before the app too: {nested}")
-    shutil.copy(profile, app / "embedded.mobileprovision")
-    with tempfile.NamedTemporaryFile(suffix=".plist") as file:
-        file.write(plistlib.dumps(wanted))
-        file.flush()
-        tool("rcodesign", "sign", "--pem-file", pem, "--entitlements-xml-file", file.name, app)
-
-
-def upload(ipa, details):
-    identifier = details["CFBundleIdentifier"]
-    build = apple("POST", "/v1/buildUploads", "buildUploads", app=ref(one("/v1/apps", "bundleId", identifier)), attributes={
-        "cfBundleShortVersionString": details["CFBundleShortVersionString"], "cfBundleVersion": details["CFBundleVersion"], "platform": "IOS"})
-    data = ipa.read_bytes()
-    file = apple("POST", "/v1/buildUploadFiles", "buildUploadFiles", buildUpload=ref(build), attributes={
-        "fileName": ipa.name, "fileSize": len(data), "uti": "com.apple.ipa", "assetType": "ASSET"})
-    for step in file["attributes"]["uploadOperations"]:
-        piece = data[step["offset"]:step["offset"] + step["length"]]
-        headers = {header["name"]: header["value"] for header in step["requestHeaders"]}
-        urllib.request.urlopen(urllib.request.Request(step["url"], piece, headers, method=step["method"])).close()
-    apple("PATCH", f"/v1/buildUploadFiles/{file['id']}", "buildUploadFiles", id=file["id"], attributes={
-        "uploaded": True, "sourceFileChecksums": {"file": {"hash": hashlib.sha256(data).hexdigest(), "algorithm": "SHA_256"}}})
-    print("Uploaded. Waiting for Apple to check it", flush=True)
-    for _ in range(120):
-        state = apple("GET", f"/v1/buildUploads/{build['id']}")["attributes"]["state"]
-        if state["state"] in ("COMPLETE", "FAILED"):
-            for note in state.get("errors", []) + state.get("warnings", []):
-                print(f"{note.get('code')}: {note.get('description')}")
-            return state["state"] == "COMPLETE" or sys.exit("error: Apple refused the app")
-        time.sleep(30)
-    sys.exit("error: Apple is still checking after an hour; look in App Store Connect")
-
-
-# The Mac app
-
-
-def sign_mac(path, *flags):
-    with tempfile.NamedTemporaryFile("w") as password:
-        password.write(need("DEVELOPER_ID_P12_PASSWORD"))
-        password.flush()
-        tool("rcodesign", "sign", "--p12-file", need("DEVELOPER_ID_P12_PATH"), "--p12-password-file", password.name, *flags, path)
-
-
-def notarize(path):
-    with tempfile.TemporaryDirectory() as folder:
-        key = pathlib.Path(folder, "key.json")
-        tool("rcodesign", "encode-app-store-connect-api-key", "-o", key, need("ASC_ISSUER_ID"), need("ASC_KEY_ID"), need("ASC_KEY_PATH"))
-        tool("rcodesign", "notary-submit", "--api-key-file", key, "--staple", path)
+def fetch(version):
+    got = ask("dmg", version=version)
+    data = base64.b64decode(got["dmg"])
+    if hashlib.sha256(data).hexdigest() != got["sha256"]:
+        sys.exit("error: the disk image arrived damaged")
+    dmg = out / f"Nod-{version}.dmg"
+    dmg.write_bytes(data)
+    # Apple's ticket for it is public. With it attached, a Mac accepts the disk image without asking Apple.
+    run(repo / "scripts/apple-tools/run", "--network", "sh", "-c", '"$APPLE_SDK/tools/bin/rcodesign" staple "$0"', dmg)
+    print(f"Ready for a release: {dmg}")
 
 
 def main():
-    kind = sys.argv[-1]
-    if sys.argv[1:] not in (["iphone"], ["mac"], ["pack", "iphone"], ["pack", "mac"]):
+    *how, kind = sys.argv[1:] or [""]
+    if how == [] and kind == "state":
+        return print(json.dumps(ask("state"), indent=1))
+    if kind not in names or how not in ([], ["wait"], ["pack"]):
         sys.exit(__doc__)
-    if "APPLE_SEND_INSIDE" not in os.environ and "pack" not in sys.argv:
-        os.environ["APPLE_SEND_INSIDE"] = "1"
-        os.execv(repo / "scripts/apple-tools/run", ["run", "--network", "env", "APPLE_SEND_INSIDE=1", __file__, kind])
     app = out / kind / "Nod.app"
-    if not app.exists():
+    if how != ["wait"] and not app.exists():
         sys.exit(f"error: run scripts/build-apple-apps {kind} first")
-    details = info(app)
-    if "pack" in sys.argv:
-        print({"iphone": pack_iphone, "mac": pack_mac}[kind](app))
-    elif kind == "iphone":
-        sign_iphone(app, *signing(details["CFBundleIdentifier"]))
-        upload(pack_iphone(app), details)
-        print(f"Nod {details['CFBundleShortVersionString']} ({details['CFBundleVersion']}) is in TestFlight")
-    else:
-        sign_mac(app, "--for-notarization")
-        notarize(app)
-        dmg = pack_mac(app)
-        sign_mac(dmg)
-        notarize(dmg)
-        print(f"Ready for a release: {dmg}")
+    if how == ["pack"]:
+        return print({"iphone": pack_iphone, "mac": pack_mac}[kind](app))
+    if not how:
+        send(app)
+    version = wait(kind)
+    if kind == "mac":
+        fetch(version)
 
 
 if __name__ == "__main__":

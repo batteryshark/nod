@@ -9,18 +9,8 @@ if [[ "$1" = --network ]]; then network=(); shift; fi
 [[ -x "$apple/tools/bin/icon-compiler" ]] || { echo "error: $apple/tools is missing; scripts/apple-tools/install makes it" >&2; exit 1; }
 
 if [[ ! -e /.dockerenv ]] && command -v docker > /dev/null; then
-  options=()
-  for name in NOD_BUILD_NUMBER ASC_KEY_ID ASC_ISSUER_ID DEVELOPER_ID_P12_PASSWORD; do options+=(-e "$name"); done
-  for name in ASC_KEY_PATH DEVELOPER_ID_P12_PATH; do
-    if [[ -n "${!name:-}" ]]; then options+=(-e "$name=/keys/$name" -v "$(realpath "${!name}"):/keys/$name:ro"); fi
-  done
-  if [[ ${#network[@]} = 0 ]]; then
-    signing="${NOD_IPHONE_SIGNING:-$HOME/.config/nod-signing}"
-    mkdir -p -m 700 "$signing"
-    options+=(-e NOD_IPHONE_SIGNING=/keys/signing -v "$(realpath "$signing"):/keys/signing")
-  fi
   exec docker run --rm "${network[@]}" --user "$(id -u):$(id -g)" --tmpfs /tmp:exec,mode=1777 -e HOME=/tmp -e APPLE_SDK=/apple \
-    -v "$apple:/apple:ro" -v "$repo:$repo" -w "$repo" "${options[@]}" apple-tools nice "$@"
+    -v "$apple:/apple:ro" -v "$repo:$repo" -w "$repo" -e NOD_BUILD_NUMBER apple-tools nice "$@"
 fi
 export APPLE_SDK="$apple"
 exec nice "$@"
