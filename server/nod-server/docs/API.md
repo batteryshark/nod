@@ -148,6 +148,11 @@ Any other label is refused with 400. Use `custom` for a choice that permits noth
 
 `description` puts a line under an option, and `"style": "recommended"` marks the one you would pick.
 
+A field with `"style": "mismatch"` turns the card red in the apps and puts its value on top as the sender's warning. Use it only
+when your own check found that something on the card isn't true, such as `{"label":"Script","value":"The agent says it only
+lists files, but line 12 deletes a folder.","style":"mismatch"}`. Older apps show it as an ordinary field. The apps also look for
+misleading links, addresses and text themselves.
+
 `request.card` is the whole card as one JSON string, written once by the server. A device signs
 `sha256("nod-card-v1\n" + card)`, in hex, and should show what that string says rather than the fields beside it.
 `signing.recipients_commitment` stands for the recipient list without revealing it to other recipients. The other digests

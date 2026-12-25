@@ -17,6 +17,10 @@ Common optional fields:
 - `summary`: short scan line. If empty, Nod derives it from the first body line.
 - `body_markdown`: detailed body shown inside Nod clients.
 - `fields`: list of `{ "label": "...", "value": "...", "style": "..." }`.
+  `"style": "mismatch"` turns the card red and shows `value`, one short sentence, at the
+  top as the sender's warning. Use it only when your code compared a claim with the
+  facts and they differ: "The agent says 3 files changed, but the pull request has 11."
+  Don't use it for risk, doubt or a reminder to be careful. Other styles do nothing.
 - `links`: list of `{ "label": "...", "url": "https://..." }`. To open a
   conversation in the OpenChamber app instead of a browser, use
   `openchamber://session/<session id>`. No other scheme or OpenChamber link is
@@ -30,6 +34,12 @@ Common optional fields:
   templates. Nod stores the rendered request snapshot, not the template inputs.
 
 Do not use `source_id`; use `channel_id`.
+
+The app checks every card itself and turns it red, whatever the sender says, when a
+link's words are one address and it opens another, an address has look-alike letters
+or a `name@` posing as the site, hidden characters reverse the text or carry a message,
+the alert names an address the card doesn't, or an approve or reject choice is described
+as its opposite. Give a link words that describe it, or its exact address.
 
 ## Audience
 

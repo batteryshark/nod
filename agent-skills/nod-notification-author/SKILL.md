@@ -8,6 +8,11 @@ description: Design high-quality Nod request payloads for automations, agents, s
 Use this skill when an agent needs to create, review, or improve a Nod request
 payload for a human-facing automation.
 
+## Principle
+
+The reader's attention is finite. A card can be judged at a glance, and its details are a tap away. Red appears only when a
+check found something that doesn't add up, so never use it for a card that is merely risky.
+
 ## Workflow
 
 1. Identify the human decision needed, the issuer service, and the risk of

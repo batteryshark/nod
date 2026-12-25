@@ -6,7 +6,7 @@ a server can't show you one card and have you sign another. A small native shell
 
 | | |
 | --- | --- |
-| `web/` | the interface: `app.js`, `markdown.js` (card text to page, never through HTML), `app.css` |
+| `web/` | the interface: `app.js`, `markdown.js` (card text to page, never through HTML), `check.js` (what doesn't add up on a card), `app.css` |
 | `dev/shell.mjs` | a stand-in shell with software keys, to run the interface in a browser |
 | `tests/` | drives it against a real server, and checks the receipt with `nod-verify` |
 

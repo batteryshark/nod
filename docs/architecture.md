@@ -57,6 +57,11 @@ The live connection only says that something changed. The page then asks for the
 and waking up are one path. The last list is kept on the device, so opening the app shows it at once. The server checks a
 connection's authorization every fifteen seconds, and every fifteen minutes asks for a refetch in case a message was missed.
 
+A person's attention is finite, so a card can be judged at a glance and its details are a tap away. Red is only for a card
+on which a check found something that doesn't add up, never for one that is merely risky. The app does that check itself, in
+`check.js`, over the signed text, so neither the sender nor the server can hide a finding. A sender's own warning looks the
+same, but is shown as the sender's and after Nod's. A rule that an honest card trips has to go.
+
 Answers are never queued. If the connection drops while one is on its way, the next refetch shows whether it arrived.
 
 The default list has everything waiting plus the latest handled cards. Search asks the server, and can reach any card that
