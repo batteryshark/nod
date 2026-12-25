@@ -523,53 +523,6 @@ test("no card can break the app, or pass for checked when it wasn't", async () =
   assert.deepEqual(errors, []);
 });
 
-test("a huge or crafted card stays quick, and shows all its text", async () => {
-  const { page, errors } = await device(18942, "ios", { width: 390, height: 844 });
-  const MB = 1.9e6, fill = (text, size) => text.repeat(Math.ceil(size / text.length)).slice(0, size), many = (n, make) => Array.from({ length: n }, (_, i) => make(i));
-  // Each up to a line and a card just under the limits, and far over them.
-  const lines = Object.entries({ brackets: "[", "open links": "[a](", bold: "**a ", strike: "~~a ", ticks: "`", "tick runs": "`a ``b ```c ", urls: "https://a.", dots: "https://a......", mixed: "[a](https://a.example/b) `c` **d** ~~e~~ ", spaces: " ", heading: "# a" + " ".repeat(3000), quotes: ">", bars: "|", rule: "- ", twins: "\u0430", letters: "a", emoji: "👩‍💻", unseen: "\u200b", bidi: "\u202e" });
-  const bodies = [...lines.flatMap(([name, text]) => [[name + ", long lines", fill(fill(text, 3990) + "x\n", 99000)], [name + ", one line", fill(text, 99000)], [name + ", huge", fill(text, MB)]]),
-    ["empty lines", "a\n".repeat(49000)], ["list lines", "- a\n" + " b\n".repeat(32000)], ["nested lists", many(300, (i) => " ".repeat(i) + "- a").join("\n")], ["wide table", "|" + "a|".repeat(1900) + "\n|" + "-|".repeat(1900) + "\n" + "|\n".repeat(45000)], ["many links", many(2000, (i) => `[github.com/${i}](https://e.example/${i})`).join("\n")], ["fences", "```\n".repeat(24000)]];
-  const cards = [...bodies.map(([name, body_markdown]) => [name, { body_markdown }]), ["20,000 link buttons", { links: many(20000, (i) => ({ label: "github.com/" + i, url: "https://e.example/" + i })) }], ["20,000 fields", { fields: many(20000, (i) => ({ label: "f" + i, value: "v", style: "mismatch" })) }], ["dashes on 950 buttons", { links: many(950, (i) => ({ label: "a" + "-".repeat(1990) + "a", url: "https://e.example/" + i })) }], ["dots in the alert", { notification: { body: ".".repeat(1e6) + "a" } }], ["sites in the alert", { summary: fill("x.y ", MB), notification: { body: many(1e5, (i) => i + ".com").join(" ") } }], ["huge title", { title: fill("https://g\u0456t.com@", 200), summary: fill("https://a.b@c ", MB) }]];
-  const slow = [];
-  for (const [name, c] of cards) {
-    const [check, shown, whole] = await page.evaluate((c) => {
-      const full = { title: "T", summary: "", body_markdown: "", fields: [], links: [], options: [], notification: { body: "x.com ".repeat(80) }, ...c };
-      let t = performance.now(); Check.card(full); const check = performance.now() - t;
-      t = performance.now(); const box = h("div", {}, Markdown.render(full.body_markdown, ui)); return [check, performance.now() - t, !full.body_markdown.startsWith("[[") || box.textContent.replace(/\s/g, "").length >= full.body_markdown.replace(/\s/g, "").length];
-    }, c);
-    if (process.env.TIMES) console.log(name.padEnd(28), Math.round(check), Math.round(shown));
-    if (check > 1500 || shown > 1500) slow.push([name, Math.round(check), Math.round(shown)]);
-    assert.ok(whole, name + " lost text");
-  }
-  assert.deepEqual(slow, []);
-  assert.deepEqual(errors, []);
-
-  // Through the server, in the list, and open.
-  const big = await card({ title: "Two thousand links", body_markdown: bodies.find(([name]) => name === "many links")[1], options: yesNo }), long = await card({ title: "Very long", body_markdown: fill("[github.com](https://evil.example) ", MB), options: yesNo });
-  await page.locator(".row.red", { hasText: "Two thousand links" }).waitFor(); await page.getByText("Very long").waitFor();
-  await page.evaluate((id) => nodEvent("show", id), big.request_id);
-  await page.getByRole("button", { name: "Nod found something" }).click();
-  await page.getByText("And 1980 more.").waitFor();
-  await page.evaluate((id) => nodEvent("show", id), long.request_id);
-  await page.getByText("too long to format").waitFor();
-  assert.equal(await page.locator("article a").count(), 0);
-
-  // Laying it out is quick too, wherever the text is, and none of it goes missing.
-  const endless = "a\u0430".repeat(MB / 6) + "\u202e".repeat(MB / 9) + "END";
-  for (const [n, c] of [{ body_markdown: endless }, { summary: endless, body_markdown: "b" }, { fields: [{ label: "f", value: endless, style: "mismatch" }] }, { body_markdown: "```\n" + "\u202e".repeat(90000) + "END\n```" }, { options: [...yesNo, { id: "x", label: "Else", kind: "custom", description: endless }] }].entries()) {
-    const made = await card({ title: "Endless " + n, options: yesNo, ...c });
-    const took = await page.evaluate(async ([id, title]) => {
-      while (!cards().some((c) => c.id === id)) await new Promise((r) => setTimeout(r, 50));
-      const t = performance.now(); nodEvent("show", id); await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
-      return document.querySelector("article > h1").textContent === title && document.querySelector("article").textContent.includes("END") ? performance.now() - t : Infinity;
-    }, [made.request_id, "Endless " + n]);
-    assert.ok(took < 3000, `card ${n} took ${took} ms`);
-    await api("POST", `/api/v1/requests/${made.request_id}/cancel`, null, issuer);
-  }
-  assert.deepEqual(errors, []);
-});
-
 test("a tap counts when the screen changes under the finger, and only for what it pressed", async () => {
   const { page, errors, test: look } = await device(18944, "ios", { width: 390, height: 844 }, { hasTouch: true, isMobile: !process.env.BROWSER });
   const chrome = !process.env.BROWSER && await page.context().newCDPSession(page);
@@ -620,6 +573,54 @@ test("a tap counts when the screen changes under the finger, and only for what i
     await page.getByRole("button", { name: "Reject" }).focus(); await page.keyboard.press("Enter");
     assert.equal((await answered(two.request_id)).decision.option_id, "reject");
     await list();
+  }
+  assert.deepEqual(errors, []);
+});
+
+// Last, because its cards make every later reload slow.
+test("a huge or crafted card stays quick, and shows all its text", async () => {
+  const { page, errors } = await device(18942, "ios", { width: 390, height: 844 });
+  const MB = 1.9e6, fill = (text, size) => text.repeat(Math.ceil(size / text.length)).slice(0, size), many = (n, make) => Array.from({ length: n }, (_, i) => make(i));
+  // Each up to a line and a card just under the limits, and far over them.
+  const lines = Object.entries({ brackets: "[", "open links": "[a](", bold: "**a ", strike: "~~a ", ticks: "`", "tick runs": "`a ``b ```c ", urls: "https://a.", dots: "https://a......", mixed: "[a](https://a.example/b) `c` **d** ~~e~~ ", spaces: " ", heading: "# a" + " ".repeat(3000), quotes: ">", bars: "|", rule: "- ", twins: "\u0430", letters: "a", emoji: "👩‍💻", unseen: "\u200b", bidi: "\u202e" });
+  const bodies = [...lines.flatMap(([name, text]) => [[name + ", long lines", fill(fill(text, 3990) + "x\n", 99000)], [name + ", one line", fill(text, 99000)], [name + ", huge", fill(text, MB)]]),
+    ["empty lines", "a\n".repeat(49000)], ["list lines", "- a\n" + " b\n".repeat(32000)], ["nested lists", many(300, (i) => " ".repeat(i) + "- a").join("\n")], ["wide table", "|" + "a|".repeat(1900) + "\n|" + "-|".repeat(1900) + "\n" + "|\n".repeat(45000)], ["many links", many(2000, (i) => `[github.com/${i}](https://e.example/${i})`).join("\n")], ["fences", "```\n".repeat(24000)]];
+  const cards = [...bodies.map(([name, body_markdown]) => [name, { body_markdown }]), ["20,000 link buttons", { links: many(20000, (i) => ({ label: "github.com/" + i, url: "https://e.example/" + i })) }], ["20,000 fields", { fields: many(20000, (i) => ({ label: "f" + i, value: "v", style: "mismatch" })) }], ["dashes on 950 buttons", { links: many(950, (i) => ({ label: "a" + "-".repeat(1990) + "a", url: "https://e.example/" + i })) }], ["dots in the alert", { notification: { body: ".".repeat(1e6) + "a" } }], ["sites in the alert", { summary: fill("x.y ", MB), notification: { body: many(1e5, (i) => i + ".com").join(" ") } }], ["huge title", { title: fill("https://g\u0456t.com@", 200), summary: fill("https://a.b@c ", MB) }]];
+  const slow = [];
+  for (const [name, c] of cards) {
+    const [check, shown, whole] = await page.evaluate((c) => {
+      const full = { title: "T", summary: "", body_markdown: "", fields: [], links: [], options: [], notification: { body: "x.com ".repeat(80) }, ...c };
+      let t = performance.now(); Check.card(full); const check = performance.now() - t;
+      t = performance.now(); const box = h("div", {}, Markdown.render(full.body_markdown, ui)); return [check, performance.now() - t, !full.body_markdown.startsWith("[[") || box.textContent.replace(/\s/g, "").length >= full.body_markdown.replace(/\s/g, "").length];
+    }, c);
+    if (process.env.TIMES) console.log(name.padEnd(28), Math.round(check), Math.round(shown));
+    if (check > 1500 || shown > 1500) slow.push([name, Math.round(check), Math.round(shown)]);
+    assert.ok(whole, name + " lost text");
+  }
+  assert.deepEqual(slow, []);
+  assert.deepEqual(errors, []);
+
+  // Through the server, in the list, and open.
+  const big = await card({ title: "Two thousand links", body_markdown: bodies.find(([name]) => name === "many links")[1], options: yesNo }), long = await card({ title: "Very long", body_markdown: fill("[github.com](https://evil.example) ", MB), options: yesNo });
+  await page.locator(".row.red", { hasText: "Two thousand links" }).waitFor(); await page.getByText("Very long").waitFor();
+  await page.evaluate((id) => nodEvent("show", id), big.request_id);
+  await page.getByRole("button", { name: "Nod found something" }).click();
+  await page.getByText("And 1980 more.").waitFor();
+  await page.evaluate((id) => nodEvent("show", id), long.request_id);
+  await page.getByText("too long to format").waitFor();
+  assert.equal(await page.locator("article a").count(), 0);
+
+  // Laying it out is quick too, wherever the text is, and none of it goes missing.
+  const endless = "a\u0430".repeat(MB / 6) + "\u202e".repeat(MB / 9) + "END";
+  for (const [n, c] of [{ body_markdown: endless }, { summary: endless, body_markdown: "b" }, { fields: [{ label: "f", value: endless, style: "mismatch" }] }, { body_markdown: "```\n" + "\u202e".repeat(90000) + "END\n```" }, { options: [...yesNo, { id: "x", label: "Else", kind: "custom", description: endless }] }].entries()) {
+    const made = await card({ title: "Endless " + n, options: yesNo, ...c });
+    const took = await page.evaluate(async ([id, title]) => {
+      while (!cards().some((c) => c.id === id)) await new Promise((r) => setTimeout(r, 50));
+      const t = performance.now(); nodEvent("show", id); await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+      return document.querySelector("article > h1").textContent === title && document.querySelector("article").textContent.includes("END") ? performance.now() - t : Infinity;
+    }, [made.request_id, "Endless " + n]);
+    assert.ok(took < 3000, `card ${n} took ${took} ms`);
+    await api("POST", `/api/v1/requests/${made.request_id}/cancel`, null, issuer);
   }
   assert.deepEqual(errors, []);
 });
