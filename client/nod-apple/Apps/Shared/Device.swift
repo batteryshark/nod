@@ -55,7 +55,7 @@ enum Device {
   static func sign(_ text: String, card: Card, option: Card.Option, reply: String?, pairing: Pairing) async throws -> [String: String]? {
     let person = LAContext()
     do {
-      _ = try await person.evaluateAccessControl(rule(), operation: .useKeySign, localizedReason: "answer “\(option.label)” to “\(card.title)”")
+      _ = try await person.evaluateAccessControl(rule(), operation: .useKeySign, localizedReason: "answer “\(plain(option.label, 100))” to “\(plain(card.title, 100))”")
     } catch let error as LAError where [.userCancel, .appCancel, .systemCancel, .authenticationFailed].contains(error.code) {
       return nil
     }

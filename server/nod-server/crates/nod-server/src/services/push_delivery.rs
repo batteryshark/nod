@@ -8,7 +8,6 @@ use crate::{
     push::DeliveryFailure,
     state::AppState,
 };
-use db::push_deliveries::MAX_ATTEMPTS;
 use db::push_deliveries::{self, PushJob, PushProgress};
 
 const PUSH_CONCURRENCY: i64 = 4;
@@ -118,60 +117,53 @@ async fn deliver(state: &AppState, job: PushJob) {
 }
 
 async fn deliver_inner(state: &AppState, mut job: PushJob, #[cfg(test)] fail_preparation: bool) {
-    while job.attempts < MAX_ATTEMPTS {
-        let result = prepare_delivery(state, &job).await;
-        #[cfg(test)]
-        let result = if fail_preparation {
-            Err(sqlx::Error::PoolTimedOut.into())
-        } else {
-            result
-        };
-        let (device, request, waiting) = match result {
-            Ok(Ok(target)) => target,
-            Ok(Err(reason)) => {
-                record_status(state, &job, "skipped", Some(reason)).await;
-                return;
+    let result = prepare_delivery(state, &job).await;
+    #[cfg(test)]
+    let result = if fail_preparation {
+        Err(sqlx::Error::PoolTimedOut.into())
+    } else {
+        result
+    };
+    let (device, request, waiting) = match result {
+        Ok(Ok(target)) => target,
+        Ok(Err(reason)) => {
+            if let Err(error) = push_deliveries::end_push(&state.pool, &job, reason).await {
+                tracing::error!(%error, "failed to record push delivery status");
             }
-            Err(_) => {
-                // No send attempt was consumed. Leave the lease recoverable.
-                tracing::warn!("push preparation unavailable; awaiting lease recovery");
-                return;
-            }
-        };
-        if let Err(error) = push_deliveries::begin_attempt(&state.pool, &mut job).await {
-            tracing::error!(%error, "push attempt not recorded; refusing to send");
             return;
         }
-        let error = match send_to_provider(state, &device, &request, waiting).await {
-            Ok(()) => {
-                record_status(state, &job, "accepted", None).await;
-                return;
-            }
-            Err(error) => error,
-        };
-        if error
-            .downcast_ref::<DeliveryFailure>()
-            .is_some_and(|failure| failure.invalid_token)
-        {
-            clear_rejected_token(state, &job, &device).await;
-        }
-        let message: String = error.to_string().chars().take(240).collect();
-        if !retryable_failure(&error) || job.attempts >= MAX_ATTEMPTS {
-            record_status(state, &job, "failed", Some(&message)).await;
+        Err(_) => {
+            // No send attempt was consumed. Leave the lease recoverable.
+            tracing::warn!("push preparation unavailable; awaiting lease recovery");
             return;
         }
-        record_status(state, &job, "sending", Some(&message)).await;
-        // Keep the worker slot during backoff so retries cannot cause an
-        // unbounded task fanout when Apple's service is unavailable.
-        tokio::time::sleep(Duration::from_secs(job.attempts as u64)).await;
+    };
+    if let Err(error) = push_deliveries::begin_attempt(&state.pool, &mut job).await {
+        tracing::error!(%error, "push attempt not recorded; refusing to send");
+        return;
     }
-    record_status(
-        state,
-        &job,
-        "failed",
-        Some("delivery attempt limit reached"),
-    )
-    .await;
+    let error = match send_to_provider(state, &device, &request, waiting).await {
+        Ok(()) => {
+            record_status(state, &job, "accepted", None).await;
+            return;
+        }
+        Err(error) => error,
+    };
+    if error
+        .downcast_ref::<DeliveryFailure>()
+        .is_some_and(|failure| failure.invalid_token)
+    {
+        clear_rejected_token(state, &job, &device).await;
+    }
+    let message: String = error.to_string().chars().take(240).collect();
+    // Apple may be out of reach for a while, so there is no limit on tries.
+    // The card being answered or expiring is what ends them.
+    let status = if retryable_failure(&error) {
+        "queued"
+    } else {
+        "failed"
+    };
+    record_status(state, &job, status, Some(&message)).await;
 }
 
 async fn send_to_provider(
@@ -539,7 +531,7 @@ mod tests {
                 .fetch_all(&pool)
                 .await
                 .unwrap();
-        assert_eq!(jobs, vec![("failed".into(), 3), ("queued".into(), 1)]);
+        assert_eq!(jobs, vec![("queued".into(), 3), ("queued".into(), 1)]);
         let tokens: i64 =
             sqlx::query_scalar("SELECT count(*) FROM devices WHERE push_token='old-token'")
                 .fetch_one(&second)
@@ -549,7 +541,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lease_fences_stale_attempts_and_completions_and_caps_crash_retries() {
+    async fn lease_fences_stale_attempts_and_completions_after_every_crash() {
         let provider = Arc::new(TestProvider::new(0, false));
         let (_dir, state) = test_state(provider.clone()).await;
         queued_request(&state, 1).await;
@@ -566,7 +558,7 @@ mod tests {
             .await
             .unwrap()
             .is_empty());
-        for attempt in 2..=3 {
+        for attempt in 2..=5 {
             sqlx::query("UPDATE push_deliveries SET lease_until=unixepoch()-1")
                 .execute(&state.pool)
                 .await
@@ -608,22 +600,6 @@ mod tests {
                 .unwrap();
             assert_eq!(current.attempts, attempt);
         }
-        sqlx::query("UPDATE push_deliveries SET lease_until=unixepoch()-1")
-            .execute(&state.pool)
-            .await
-            .unwrap();
-        for _ in 0..2 {
-            push_deliveries::recover_pushes(&state.pool).await.unwrap();
-            assert!(push_deliveries::claim_pushes(&state.pool, 1)
-                .await
-                .unwrap()
-                .is_empty());
-        }
-        let result: (String, i64) = sqlx::query_as("SELECT status,attempts FROM push_deliveries")
-            .fetch_one(&state.pool)
-            .await
-            .unwrap();
-        assert_eq!(result, ("failed".into(), 3));
         assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
     }
 
@@ -657,23 +633,96 @@ mod tests {
         assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
-    async fn transient_push_failures_retry_with_a_persisted_attempt_limit() {
-        let provider = Arc::new(TestProvider::new(2, false));
-        let (_dir, state) = test_state(provider.clone()).await;
-        queued_request(&state, 1).await;
-        let job = push_deliveries::claim_pushes(&state.pool, 1)
-            .await
-            .unwrap()
-            .pop()
-            .unwrap();
-        deliver(&state, job).await;
-        let result: (String, i64) = sqlx::query_as("SELECT status,attempts FROM push_deliveries")
+    async fn delivery(state: &AppState) -> (String, i64) {
+        sqlx::query_as("SELECT status,attempts FROM push_deliveries")
             .fetch_one(&state.pool)
             .await
+            .unwrap()
+    }
+
+    /// Claims and sends whatever is due.
+    async fn send_due(state: &AppState) -> usize {
+        let jobs = push_deliveries::claim_pushes(&state.pool, 4).await.unwrap();
+        let count = jobs.len();
+        for job in jobs {
+            deliver(state, job).await;
+        }
+        count
+    }
+
+    async fn waits_are_over(state: &AppState) {
+        sqlx::query("UPDATE push_deliveries SET lease_until=unixepoch()-1")
+            .execute(&state.pool)
+            .await
             .unwrap();
-        assert_eq!(result, ("accepted".to_string(), 3));
-        assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
+        push_deliveries::recover_pushes(&state.pool).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_alert_outlasts_an_outage_at_apple_and_waits_longer_each_time() {
+        let provider = Arc::new(TestProvider::new(12, false));
+        let (_dir, state) = test_state(provider.clone()).await;
+        queued_request(&state, 1).await;
+        for wait in [1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300, 300] {
+            assert_eq!(send_due(&state).await, 1);
+            assert_eq!(delivery(&state).await.0, "queued");
+            let left: i64 =
+                sqlx::query_scalar("SELECT lease_until-unixepoch() FROM push_deliveries")
+                    .fetch_one(&state.pool)
+                    .await
+                    .unwrap();
+            assert!((wait - 1..=wait).contains(&left), "{left} s, not {wait}");
+            if wait > 2 {
+                push_deliveries::recover_pushes(&state.pool).await.unwrap();
+                assert_eq!(send_due(&state).await, 0, "sent before its wait was over");
+            }
+            waits_are_over(&state).await;
+        }
+        // Another card came meanwhile, and the alert brings the number of now.
+        queued_request(&state, 0).await;
+        sqlx::query("DELETE FROM push_deliveries WHERE attempts=0")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(send_due(&state).await, 1);
+        assert_eq!(delivery(&state).await, ("accepted".into(), 13));
+        assert_eq!(provider.numbers.lock().unwrap().last(), Some(&2));
+    }
+
+    #[tokio::test]
+    async fn an_alert_nobody_needs_any_more_is_not_tried_again() {
+        for (failures, ended) in [(1, "skipped"), (3, "failed")] {
+            let provider = Arc::new(TestProvider::new(9, false));
+            let (_dir, state) = test_state(provider.clone()).await;
+            let id = queued_request(&state, 1).await;
+            for _ in 0..failures {
+                assert_eq!(send_due(&state).await, 1);
+                waits_are_over(&state).await;
+            }
+            let tried: String = sqlx::query_scalar("SELECT updated_at FROM push_deliveries")
+                .fetch_one(&state.pool)
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            crate::services::requests::cancel(&state, &id)
+                .await
+                .unwrap();
+            assert_eq!(send_due(&state).await, 1);
+            // One that already counted as missed keeps counting, and says what went wrong.
+            assert_eq!(delivery(&state).await, (ended.into(), failures as i64));
+            let (error, at): (String, String) =
+                sqlx::query_as("SELECT error,updated_at FROM push_deliveries")
+                    .fetch_one(&state.pool)
+                    .await
+                    .unwrap();
+            // Its time stays that of the last try. A later one would look like a new
+            // problem on a phone whose alerts work again.
+            assert_eq!(at == tried, ended == "failed");
+            assert_eq!(error == "simulated rejection", ended == "failed", "{error}");
+            waits_are_over(&state).await;
+            assert_eq!(send_due(&state).await, 0);
+            assert_eq!(provider.calls.load(Ordering::SeqCst), failures);
+        }
     }
 
     #[tokio::test]

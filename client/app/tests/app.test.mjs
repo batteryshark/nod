@@ -316,3 +316,38 @@ test("older handled cards come a page at a time, and none slip away", async () =
   await soon(all, 6); await more.click(); await soon(all, 13); await soon(() => more.count(), 0);
   assert.deepEqual(errors, []);
 });
+
+test("an alert stays until a fresh list says its card is handled", async () => {
+  const { page, errors, test: look } = await device(18937, "ios", { width: 390, height: 844 });
+  const first = await card({ title: "Seen", options: [{ id: "ok", label: "Fine", kind: "custom" }] });
+  await page.getByRole("button", { name: /Seen/ }).waitFor(); await page.waitForTimeout(500);
+  // Each call names the cards whose alerts stay. The shell removes every other alert.
+  const kept = [], lost = (id) => kept.filter((ids) => !ids.includes(id)).length;
+  page.on("request", (r) => { if (r.url().endsWith("/shell/badge")) kept.push(r.postDataJSON().body); });
+
+  // Out of reach: a card may have come that this list doesn't know.
+  let tries = 0;
+  await page.route("**/shell/api", (route) => { tries++; return route.fulfill({ json: { error: "Can't reach the server." } }); });
+  await look("?emit=resume"); await soon(async () => tries >= 3, true); await page.waitForTimeout(300);
+  assert.deepEqual(kept, []);
+  await page.unroute("**/shell/api");
+
+  // A card that comes while the list is on its way is not in it.
+  let release, held = new Promise((r) => (release = r)), waits = 0;
+  await page.route("**/shell/api", async (route) => { const reply = await route.fetch(); if (!waits++) await held; await route.fulfill({ response: reply }); });
+  await look("?emit=resume"); await soon(async () => waits >= 3, true);
+  const second = await card({ title: "Just came", options: yesNo }); await page.waitForTimeout(300);
+  release(); await page.getByRole("button", { name: /Just came/ }).waitFor(); await soon(async () => kept.length > 0, true);
+  assert.equal(lost(second.request_id), 0);
+  await page.unroute("**/shell/api");
+
+  // Nor may answering one card remove the alert of another that the list doesn't know yet.
+  await page.getByRole("button", { name: /Seen/ }).click(); await page.waitForTimeout(500);
+  held = new Promise((r) => (release = r)); kept.length = 0;
+  await page.route("**/shell/api", async (route) => { await held; await route.continue(); });
+  const third = await card({ title: "Came last", options: yesNo });
+  await page.getByRole("button", { name: "Fine" }).click(); await answered(first.request_id); await page.waitForTimeout(300);
+  release(); await soon(async () => kept.at(-1)?.includes(third.request_id), true);
+  assert.equal(lost(third.request_id), 0); assert.ok(!kept.at(-1).includes(first.request_id));
+  assert.deepEqual(errors, []);
+});

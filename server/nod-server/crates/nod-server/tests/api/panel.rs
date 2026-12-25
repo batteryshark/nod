@@ -259,6 +259,41 @@ async fn cards_show_titles_answers_and_delivery_but_never_the_body() {
     assert!(overview["devices"][0]["no_alerts"].is_null(), "{overview}");
 }
 
+#[tokio::test]
+async fn an_alert_still_being_tried_counts_as_missed_until_it_arrives() {
+    let app = TestApp::new_with_config(|config| {
+        config.notifications.apns_direct = super::admin::apns_config();
+    })
+    .await;
+    let (_, phone) = app.enroll_device("Phone", "ios").await;
+    app.request(
+        Method::PUT,
+        "/api/v1/devices/me/push-token",
+        Some(&phone),
+        Some(json!({"provider":"apple_apns","token":"t","native_app_id":"com.example.NodTests"})),
+    )
+    .await;
+    send(&app, &app.issuer_token().await, json!({"title":"Waiting"})).await;
+    for (status, attempts, missed) in [
+        ("queued", 2, false),
+        ("queued", 3, true),
+        ("sending", 9, true),
+        ("accepted", 10, false),
+    ] {
+        sqlx::query("UPDATE push_deliveries SET status=?,attempts=?,error='no route'")
+            .bind(status)
+            .bind(attempts)
+            .execute(&app.pool)
+            .await
+            .unwrap();
+        let page = app.admin(Method::GET, "/cards?show=missed", None).await;
+        assert_eq!(page["cards"].as_array().unwrap().len(), missed as usize);
+        let overview = app.admin(Method::GET, "/overview", None).await;
+        let warned = !overview["devices"][0]["no_alerts"].is_null();
+        assert_eq!(warned, missed, "{status} {attempts}: {overview}");
+    }
+}
+
 /// A passkey as the Mac's Secure Enclave would hold it, for tests.
 struct Touch {
     id: String,

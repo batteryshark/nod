@@ -191,7 +191,7 @@ CREATE TABLE IF NOT EXISTS push_deliveries (
     device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
     status TEXT NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0,
-    lease_until INTEGER,
+    lease_until INTEGER, -- while queued: not before this time
     claim_generation INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL,
     error TEXT,

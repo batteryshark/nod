@@ -254,8 +254,8 @@ final class Shell: NSObject, ObservableObject {
     let hide = rules?.hide_content == true || card.notification?.redact == true
     let filled = { (text: String?) in text?.isEmpty == false ? text : nil }
     let content = UNMutableNotificationContent()
-    content.title = (rules?.hide_content == true ? nil : filled(card.notification?.title)) ?? (hide ? "Nod" : card.title)
-    content.body = (rules?.hide_content == true ? nil : filled(card.notification?.body)) ?? (hide ? nil : filled(card.summary)) ?? "Open Nod to see this card."
+    content.title = plain((rules?.hide_content == true ? nil : filled(card.notification?.title)) ?? (hide ? "Nod" : card.title), 200)
+    content.body = plain((rules?.hide_content == true ? nil : filled(card.notification?.body)) ?? (hide ? nil : filled(card.summary)) ?? "Open Nod to see this card.", 500)
     content.sound = .default
     content.threadIdentifier = card.channel_id
     content.userInfo = ["request_id": card.id]
