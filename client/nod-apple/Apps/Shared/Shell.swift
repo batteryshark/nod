@@ -1,6 +1,9 @@
 import SwiftUI
 @preconcurrency import UserNotifications
 import WebKit
+#if os(macOS)
+import ServiceManagement
+#endif
 
 /// Everything the page can't do itself: hold the token and keys, keep the live connection, show alerts and the badge.
 /// The calls and events are listed in ../../../app/README.md.
@@ -83,6 +86,7 @@ final class Shell: NSObject, ObservableObject {
   private struct Args: Decodable {
     var server, code, name, method, path, id, card, option, text, url: String?
     var count: Int?
+    var on: Bool?
   }
 
   private func call(_ name: String, _ args: Args, body: Any?) async throws -> String? {
@@ -90,6 +94,9 @@ final class Shell: NSObject, ObservableObject {
     case "start":
       ready = true
       var facts: [String: Any] = ["platform": platform, "version": version, "deviceName": deviceName, "alerts": await alerts()]
+      #if os(macOS)
+      facts["login"] = SMAppService.mainApp.status == .enabled
+      #endif
       facts["paired"] = pairing.map { ["server": $0.server] }
       facts["saved"] = pairing == nil ? nil : try? String(contentsOf: saved, encoding: .utf8)
       facts["show"] = show
@@ -134,6 +141,10 @@ final class Shell: NSObject, ObservableObject {
     #if os(iOS)
     case "scan":
       return try await scanner.scan().map(text)
+    #endif
+    #if os(macOS)
+    case "login":
+      return try openAtLogin(args.on) ? "true" : "false"
     #endif
     case "save":
       try? FileManager.default.createDirectory(at: saved.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -191,6 +202,23 @@ final class Shell: NSObject, ObservableObject {
     }
     return try await ask("POST", "/api/v1/requests/\(id)/options/\(path)", at: pairing.server, token: pairing.token, body: json(body)).json
   }
+
+  #if os(macOS)
+  /// Whether Nod opens when the Mac starts, after changing it if asked to.
+  private func openAtLogin(_ on: Bool?) throws -> Bool {
+    let app = SMAppService.mainApp
+    if let on, on != (app.status == .enabled) {
+      if !on { try app.unregister() } else {
+        try? app.register()
+        if app.status != .enabled {
+          SMAppService.openSystemSettingsLoginItems()
+          throw Trouble(message: "Turn Nod on under Login Items in System Settings.")
+        }
+      }
+    }
+    return app.status == .enabled
+  }
+  #endif
 
   private func paired() throws -> Pairing {
     guard let pairing else { throw Trouble(message: "This device isn't paired.") }

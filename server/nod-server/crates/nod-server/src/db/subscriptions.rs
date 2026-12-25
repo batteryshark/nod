@@ -1,11 +1,14 @@
 use sqlx::SqlitePool;
 
 use super::{
-    enrollment::normalized_native_app_id, get_channel, get_device, get_user, now_string,
+    enrollment::normalized_native_app_id, get_channel, get_device, get_user, is_owner, now_string,
     validation::normalize_notification_sound,
 };
 use crate::{error::ApiError, models::UpdatePushTokenRequest};
 
+/// Turns a channel on or off for the person holding this device. Having a row is
+/// being in the channel, and only an admin adds or removes one. The owner alone
+/// may join a channel from a device.
 pub async fn set_subscription(
     pool: &SqlitePool,
     device_id: &str,
@@ -13,17 +16,51 @@ pub async fn set_subscription(
     subscribed: bool,
 ) -> Result<(), ApiError> {
     let device = get_device(pool, device_id).await?;
-    set_user_subscription(pool, &device.user_id, channel_id, subscribed).await
+    if is_owner(pool, &device.user_id).await? {
+        get_channel(pool, channel_id).await?;
+        return upsert(pool, &device.user_id, channel_id, subscribed).await;
+    }
+    let updated = sqlx::query(
+        "UPDATE user_channel_subscriptions SET subscribed = ?, updated_at = ? WHERE user_id = ? AND channel_id = ?",
+    )
+    .bind(subscribed)
+    .bind(now_string())
+    .bind(&device.user_id)
+    .bind(channel_id)
+    .execute(pool)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Err(ApiError::NotFound);
+    }
+    Ok(())
 }
 
-pub async fn set_user_subscription(
+/// Puts someone in a channel or takes them out, for an admin.
+pub async fn set_membership(
+    pool: &SqlitePool,
+    user_id: &str,
+    channel_id: &str,
+    member: bool,
+) -> Result<(), ApiError> {
+    get_user(pool, user_id).await?;
+    get_channel(pool, channel_id).await?;
+    if member {
+        return upsert(pool, user_id, channel_id, true).await;
+    }
+    sqlx::query("DELETE FROM user_channel_subscriptions WHERE user_id = ? AND channel_id = ?")
+        .bind(user_id)
+        .bind(channel_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+async fn upsert(
     pool: &SqlitePool,
     user_id: &str,
     channel_id: &str,
     subscribed: bool,
 ) -> Result<(), ApiError> {
-    get_user(pool, user_id).await?;
-    get_channel(pool, channel_id).await?;
     sqlx::query(
         r#"
         INSERT INTO user_channel_subscriptions (user_id, channel_id, subscribed, updated_at)
@@ -35,7 +72,7 @@ pub async fn set_user_subscription(
     )
     .bind(user_id)
     .bind(channel_id)
-    .bind(if subscribed { 1 } else { 0 })
+    .bind(subscribed)
     .bind(now_string())
     .execute(pool)
     .await?;

@@ -30,12 +30,12 @@ pub use issuer_tokens::{
 pub use panel::{panel_cards, panel_setup, CardPage, CardQuery, Setup};
 pub use refused::{prune_refused, record_refused_card, RefusedCard};
 pub use subscriptions::{
-    clear_channel, set_subscription, set_user_subscription, update_device_preferences,
+    clear_channel, set_membership, set_subscription, update_device_preferences,
     update_notification_preferences, update_push_token,
 };
 pub use users::{
-    create_user, delete_user, get_user, list_user_subscriptions_for_admin, list_users_for_admin,
-    owner, update_user, update_user_subscriptions_for_admin,
+    create_user, delete_user, get_user, is_owner, list_user_subscriptions_for_admin,
+    list_users_for_admin, owner, update_user, update_user_subscriptions_for_admin,
 };
 
 pub use connection::connect;

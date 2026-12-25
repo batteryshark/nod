@@ -21,6 +21,21 @@ const ADMIN_HTML: &str = include_str!(concat!(
     "/../../assets/admin.html"
 ));
 
+/// One emoji a line with the words that find it, for the page's picker.
+pub(crate) async fn admin_emoji() -> impl IntoResponse {
+    const EMOJI: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/admin-emoji.txt"
+    ));
+    (
+        [
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CACHE_CONTROL, "max-age=86400"),
+        ],
+        EMOJI,
+    )
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct AdminSessionRequest {
     token: String,

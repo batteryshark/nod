@@ -158,6 +158,12 @@ can be `shared` (one decision resolves the request) or `per_user` (each recipien
 resolves their own copy). Device views hide other recipients and per-user
 receipts.
 
+Only an admin puts someone in a channel or takes them out, with
+`PUT /api/v1/admin/users/{id}/subscriptions`. Someone new starts in none. A device
+can turn a channel its person is in off and on again, and sees no other channel;
+the owner's devices see and may join them all. Leaving a channel also ends access
+to its cards, except those that name the person in `recipients`.
+
 Use an optional `idempotency_key` for retries after an uncertain HTTP response.
 It is 1–128 bytes, scoped to the issuer and channel, and returns the same request
 even after resolution or cancellation. Reusing it with changed parsed content

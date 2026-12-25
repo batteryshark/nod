@@ -174,9 +174,9 @@ async fn run_smoke(base_url: &str, admin_token: &str) {
         &http,
         base_url,
         Method::PUT,
-        &format!("/api/v1/devices/me/subscriptions/{channel_id}"),
-        &device_token,
-        Some(json!({ "subscribed": true })),
+        &format!("/api/v1/admin/users/{user_id}/subscriptions"),
+        admin_token,
+        Some(json!({ "updates": [{ "channel_id": channel_id, "subscribed": true }] })),
     )
     .await;
 
@@ -226,9 +226,9 @@ async fn run_smoke(base_url: &str, admin_token: &str) {
         &http,
         base_url,
         Method::PUT,
-        &format!("/api/v1/devices/me/subscriptions/{channel_id}"),
-        &watcher_token,
-        Some(json!({ "subscribed": true })),
+        &format!("/api/v1/admin/users/{watcher_user_id}/subscriptions"),
+        admin_token,
+        Some(json!({ "updates": [{ "channel_id": channel_id, "subscribed": true }] })),
     )
     .await;
 

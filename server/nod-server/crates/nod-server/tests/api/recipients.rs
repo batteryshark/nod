@@ -5,6 +5,8 @@ async fn untargeted_request_goes_to_all_subscribed_users() {
     let app = TestApp::new().await;
     app.create_user("paul", "Paul").await;
     app.create_user("maya", "Maya").await;
+    app.set_member("paul", "default", true).await;
+    app.set_member("maya", "default", true).await;
     let (_paul_device_id, paul_token) = app
         .enroll_device_for_user("Paul's Phone", "ios", Some("paul"))
         .await;
@@ -55,6 +57,8 @@ async fn targeted_request_is_visible_only_to_recipient_users() {
     let app = TestApp::new().await;
     app.create_user("paul", "Paul").await;
     app.create_user("maya", "Maya").await;
+    app.set_member("paul", "default", true).await;
+    app.set_member("maya", "default", true).await;
     let (_paul_device_id, paul_token) = app
         .enroll_device_for_user("Paul's Phone", "ios", Some("paul"))
         .await;
@@ -108,6 +112,8 @@ async fn clearing_channel_is_per_user() {
     let app = TestApp::new().await;
     app.create_user("paul", "Paul").await;
     app.create_user("maya", "Maya").await;
+    app.set_member("paul", "default", true).await;
+    app.set_member("maya", "default", true).await;
     let (_mac_id, mac_token) = app
         .enroll_device_for_user("Paul's MacBook", "macos", Some("paul"))
         .await;
@@ -191,4 +197,102 @@ async fn channel_list_includes_device_subscription_state() {
         .await;
     assert_eq!(status, StatusCode::OK, "{channels}");
     assert_eq!(channels["channels"][0]["subscribed"], false);
+}
+
+#[tokio::test]
+async fn a_guest_is_only_ever_in_the_channels_an_admin_put_them_in() {
+    let app = TestApp::new().await;
+    app.create_user("sam", "Sam").await;
+    app.admin(
+        Method::POST,
+        "/channels",
+        Some(json!({ "id": "private", "name": "Private" })),
+    )
+    .await;
+    let (_, sam) = app
+        .enroll_device_for_user("Sam's Phone", "ios", Some("sam"))
+        .await;
+    let channels = async || {
+        let (_, list) = app
+            .request(Method::GET, "/api/v1/channels", Some(&sam), None)
+            .await;
+        let list = list["channels"].as_array().unwrap().clone();
+        list.iter()
+            .map(|c| {
+                (
+                    c["id"].as_str().unwrap().to_string(),
+                    c["subscribed"] == true,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let switch = async |channel: &str, on: bool| {
+        let uri = format!("/api/v1/devices/me/subscriptions/{channel}");
+        app.request(
+            Method::PUT,
+            &uri,
+            Some(&sam),
+            Some(json!({ "subscribed": on })),
+        )
+        .await
+        .0
+    };
+    assert_eq!(channels().await, []);
+    assert_eq!(switch("private", true).await, StatusCode::NOT_FOUND);
+    assert_eq!(switch("default", true).await, StatusCode::NOT_FOUND);
+    assert_eq!(channels().await, []);
+
+    // Once in a channel, turning it off and on again is theirs to do.
+    app.set_member("sam", "default", true).await;
+    assert_eq!(switch("default", false).await, StatusCode::OK);
+    assert_eq!(channels().await, [("default".to_string(), false)]);
+    let overview = app.admin(Method::GET, "/overview", None).await;
+    assert_eq!(overview["channels"][0]["off"], json!(["sam"]));
+    assert_eq!(switch("default", true).await, StatusCode::OK);
+
+    // Out of the channel, a card that is still waiting is out of reach too.
+    let approval = json!({ "title": "Open the door?", "options": [{ "id": "approve", "label": "Approve", "kind": "approve" }] });
+    let created = app
+        .admin(Method::POST, "/test-requests", Some(approval.clone()))
+        .await;
+    let id = created["request_id"].as_str().unwrap();
+    let card = format!("/api/v1/requests/{id}");
+    let (status, view) = app.request(Method::GET, &card, Some(&sam), None).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    app.set_member("sam", "default", false).await;
+    assert_eq!(switch("default", true).await, StatusCode::NOT_FOUND);
+    let (status, _) = app.request(Method::GET, &card, Some(&sam), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let request = serde_json::from_value(view["request"].clone()).unwrap();
+    let signature = sign_card(&app.signer_for(&sam), &request, "approve", None);
+    let (status, answer) = app
+        .request(
+            Method::POST,
+            &format!("{card}/options/approve"),
+            Some(&sam),
+            Some(json!({ "signature": signature })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+
+    // A card that names someone reaches them wherever it was filed.
+    let mut named = approval;
+    named["recipients"] = json!(["sam"]);
+    let created = app.admin(Method::POST, "/test-requests", Some(named)).await;
+    let id = created["request_id"].as_str().unwrap();
+    let (status, answer) = app.decide(&sam, id, "approve", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+}
+
+#[tokio::test]
+async fn renaming_a_channel_keeps_who_is_in_it() {
+    let app = TestApp::new().await;
+    let channel = |name: &str| Some(json!({ "id": "family", "name": name }));
+    app.admin(Method::POST, "/channels", channel("Family"))
+        .await;
+    app.set_member("owner", "family", false).await;
+    app.admin(Method::POST, "/channels", channel("Home")).await;
+    let overview = app.admin(Method::GET, "/overview", None).await;
+    assert_eq!(overview["channels"][1]["name"], "Home");
+    assert_eq!(overview["channels"][1]["members"], json!([]));
 }

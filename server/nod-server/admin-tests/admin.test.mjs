@@ -56,7 +56,7 @@ before(async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, permissions: ["clipboard-read", "clipboard-write"] });
   page = await context.newPage();
   page.on("pageerror", (error) => errors.push(error.message));
-  page.on("console", (message) => { if (message.type() === "error" && !/status of 40[0134]/.test(message.text())) errors.push(message.text()); });
+  page.on("console", (message) => { if (message.type() === "error" && !/status of 40[01349]/.test(message.text())) errors.push(message.text()); });
   cdp = await context.newCDPSession(page);
   await cdp.send("WebAuthn.enable");
   sensor = (await cdp.send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } })).authenticatorId;
@@ -77,7 +77,7 @@ test("puts what is broken first, and each card tells its story", async () => {
   await sees("Robin's iPhone has had no alerts since today."); await sees("70 cards missed it.");
   await sees("Nod refused a card from greenhouse"); await sees("Its deadline had already passed.");
   await page.locator('.row:has-text("Too late")').click(); await sees("Nod refused this card, so it never reached a device.");
-  await page.locator('.row:has-text("Reading 69")').click(); await sees("Robin's iPhone never got the alert."); await sees("Waiting for your answer");
+  await page.locator('.row:has-text("Reading 69")').click(); await sees("Robin's iPhone never got the alert."); await sees("Waiting for an answer");
   assert.ok(!(await page.content()).includes("private body"));
   await page.keyboard.press("Escape"); await page.locator(".side").waitFor({ state: "detached" });
 });
@@ -113,7 +113,11 @@ test("adds, moves, replaces and removes a sender, one token per channel", async 
 test("adds and edits a channel by itself, and moves a sender into a new one", async () => {
   await button("Add channel").click(); await page.locator("dialog .main").click(); await sees("Name the channel.");
   await page.getByLabel("Channel name").fill("Default"); await page.locator("dialog .main").click(); await sees("There is already a channel called Default.");
-  await page.getByLabel("Emoji").fill("🏭"); await page.getByLabel("Channel name").fill("Factory"); await page.locator("dialog .main").click();
+  await button("Emoji 🔔, change").click(); await until(() => document.querySelectorAll(".emoji button").length > 1800);
+  const first = () => page.locator(".emoji button").first().innerText(), find = page.getByLabel("Search emoji");
+  await find.fill("no such thing"); await sees("No emoji matches."); await find.fill("dog"); assert.equal(await first(), "🐕"); await find.fill("👍🏿"); assert.equal(await first(), "👍🏿");
+  await find.fill("factory"); await find.press("Enter"); await button("Emoji 🏭, change").waitFor(); assert.equal(await page.locator(".emoji").isVisible(), false);
+  await page.getByLabel("Channel name").fill("Factory"); await page.locator("dialog .main").click();
   await page.locator("h1", { hasText: "🏭Factory" }).waitFor(); await sees("Nothing sends to this channel."); await page.locator(".facts", { hasText: "Goes to Robin's iPhone" }).waitFor();
 
   await button("Edit Factory").click(); await page.getByLabel("Channel name").fill("Workshop"); await page.locator("dialog .main").click(); await page.locator("h1", { hasText: "Workshop" }).waitFor();
@@ -144,6 +148,46 @@ test("adding a device needs a touch and ends with the keys copied", async () => 
   await button("Add device").click(); await sees("Touch ID didn't go through. Type the admin token instead.");
   await page.getByLabel("Admin token").fill("wrong"); await button("Continue").click(); await said("nothing was changed");
   await button("Add device").click(); await page.getByLabel("Admin token").fill(TOKEN); await button("Continue").click(); await page.locator(".code").waitFor(); await button("Cancel").click();
+});
+
+test("a test card can ask for an approval", async () => {
+  await nav("Default").click(); await button("Send test card").click(); await page.getByRole("radio", { name: /Approve or Reject/ }).check(); await button("Send").click();
+  await page.locator(".side h2", { hasText: "Test approval" }).waitFor(); await sees("Waiting for an answer");
+  const card = (await api("GET", "/api/v1/admin/cards?q=approval")).cards[0]; assert.equal(card.status, "pending");
+  assert.deepEqual((await api("GET", `/api/v1/requests/${card.id}`)).request.options.map((o) => o.kind), ["approve", "reject"]);
+  await button("Close").click();
+});
+
+test("adds someone, chooses what reaches them, pairs their phone and removes them", async () => {
+  const inside = async (id) => (await api("GET", "/api/v1/admin/overview")).channels.find((c) => c.id === id).members.sort();
+  await button("Add person").click(); await button("Add person").last().click(); await sees("Give them a name.");
+  await page.getByLabel("Name", { exact: true }).fill("Sam"); await page.getByRole("checkbox", { name: "Watchdog" }).check(); await page.locator("dialog .main").click();
+  await said("Added Sam."); await page.locator("h1", { hasText: "Sam" }).waitFor();
+  assert.deepEqual([await inside("watchdog"), await inside("default")], [["owner", "sam"], ["owner"]]);
+
+  // Their page and the channel's own dialog change the same thing.
+  await page.getByRole("checkbox", { name: "Default" }).check(); await until(() => document.querySelector("[data-key=in-default]")?.checked);
+  for (let i = 0; i < 50 && (await inside("default")).length < 2; i++) await page.waitForTimeout(50);
+  assert.deepEqual(await inside("default"), ["owner", "sam"]);
+  await button("Edit Default").click(); await page.getByRole("checkbox", { name: "Sam" }).uncheck(); await page.locator("dialog .main").click(); await said("Saved");
+  assert.deepEqual(await inside("default"), ["owner"]); await page.locator(".facts", { hasText: "Goes to Owner (Robin's iPhone)" }).waitFor();
+  await nav("Watchdog").click(); await page.locator(".facts", { hasText: "Sam (no devices yet)" }).waitFor();
+
+  await cdp.send("WebAuthn.setUserVerified", { authenticatorId: sensor, isUserVerified: true });
+  await nav("Sam").click(); await page.locator("main .acts").getByText("Add device").click(); await sees("Add a device for Sam"); await sees("60 min left"); assert.equal(await page.getByText("Set up this Mac").count(), 0);
+  await enroll((await page.locator(".code").innerText()).replace(/\s/g, ""), "Sam's iPhone", "ios"); await sees("Sam's iPhone is connected");
+  await button("Send test card").click(); await sees("No alert."); await button("Done").click();
+  // That check goes to Sam alone.
+  const sent = (await api("GET", "/api/v1/admin/cards?q=test")).cards[0]; assert.equal(sent.people, 1); assert.deepEqual(sent.alerts.map((a) => a.device), ["Sam's iPhone"]);
+  await button("Add device").first().click(); await sees("Whose device is it?"); await button("Cancel").click();
+
+  await nav("Sam").first().click(); await button("Rename").click(); await page.getByLabel("Name", { exact: true }).fill("Samira"); await button("Save").click(); await page.locator("h1", { hasText: "Samira" }).waitFor();
+  await button("Remove").click(); await sees("Their 1 device will stop getting cards"); await button("Remove person").click(); await said("Removed Samira.");
+  assert.equal((await api("GET", "/api/v1/admin/devices")).devices.filter((d) => d.user_id === "sam" && !d.revoked_at).length, 0);
+  // Someone new with that name is not the old Sam.
+  await button("Add person").click(); await page.getByLabel("Name", { exact: true }).fill("Sam"); await page.locator("dialog .main").click(); await said("Added Sam."); assert.match(page.url(), /person\/sam-2$/);
+  await button("Remove").click(); await button("Remove person").click(); await said("Removed Sam.");
+  await nav("Owner").click(); assert.equal(await button("Remove").count(), 0);
 });
 
 test("fits a phone, survives bad links and throws nothing", async () => {

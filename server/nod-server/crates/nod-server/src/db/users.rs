@@ -3,7 +3,7 @@ use sqlx::{Row, SqlitePool};
 use super::{
     list_channels_for_user, now_string,
     rows::row_to_user,
-    set_user_subscription,
+    set_membership,
     validation::{parse_time, validate_id},
 };
 use crate::{
@@ -66,6 +66,7 @@ pub async fn list_users_for_admin(pool: &SqlitePool) -> Result<Vec<AdminUser>, A
         .collect()
 }
 
+/// Someone new is in no channel until an admin adds them to one.
 pub async fn create_user(pool: &SqlitePool, req: CreateUserRequest) -> Result<User, ApiError> {
     validate_id(&req.id, "user id")?;
     if req.name.trim().is_empty() {
@@ -94,17 +95,6 @@ pub async fn create_user(pool: &SqlitePool, req: CreateUserRequest) -> Result<Us
             "deleted user IDs cannot be reused".to_string(),
         ));
     }
-
-    sqlx::query(
-        r#"
-        INSERT OR IGNORE INTO user_channel_subscriptions (user_id, channel_id, subscribed, updated_at)
-        VALUES (?, 'default', 1, ?)
-        "#,
-    )
-    .bind(&req.id)
-    .bind(now_string())
-    .execute(pool)
-    .await?;
 
     get_user(pool, &req.id).await
 }
@@ -142,6 +132,10 @@ pub async fn owner(pool: &SqlitePool) -> Result<Option<User>, ApiError> {
     .await?
     .map(row_to_user)
     .transpose()
+}
+
+pub async fn is_owner(pool: &SqlitePool, user_id: &str) -> Result<bool, ApiError> {
+    Ok(owner(pool).await?.is_some_and(|owner| owner.id == user_id))
 }
 
 pub async fn get_user(pool: &SqlitePool, user_id: &str) -> Result<User, ApiError> {
@@ -200,7 +194,7 @@ pub async fn update_user_subscriptions_for_admin(
 ) -> Result<Vec<Channel>, ApiError> {
     get_user(pool, user_id).await?;
     for update in updates {
-        set_user_subscription(pool, user_id, &update.channel_id, update.subscribed).await?;
+        set_membership(pool, user_id, &update.channel_id, update.subscribed).await?;
     }
     list_channels_for_user(pool, user_id).await
 }

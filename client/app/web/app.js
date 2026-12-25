@@ -22,6 +22,7 @@ let data = { cards: [], channels: [], device: null, at: null };
 let page = "list", open = null, only = null;           // which screen, which card, which channel
 let picking = false;                                   // the channel list is open over the cards
 let past = false;                                      // Handled is unfolded; it starts folded each time
+let older = { of: null, cards: [], next: null };       // handled cards past the first page, for the channel in `of`
 let find = null, found = [];                           // search text and what the server found
 let link = null, trouble = "", offline = false, offlineTimer = null;
 const draft = {};                                      // card id -> { option, text }: a half-written answer, or with no option a note for any of them
@@ -56,8 +57,10 @@ function read(request) {
   const late = request.status === "pending" && text.expires_at && new Date(text.expires_at) <= Date.now();
   return { ...text, id: request.id, card: request.card, status: late ? "expired" : request.status, decision: request.decision, broken: request.card && text.id !== request.id };
 }
-const cards = () => { const known = new Map([...found, ...data.cards].map((r) => [r.id, r])); return [...known.values()].map(read); };
-const shown = () => (find ? found.map(read) : data.cards.map(read)).filter((c) => !only || c.channel_id === only);
+const paged = () => (older.of === (only || "") ? older : { cards: [], next: data.next });
+const loaded = () => { const first = new Set(data.cards.map((r) => r.id)); return [...data.cards, ...paged().cards.filter((r) => !first.has(r.id))]; };
+const cards = () => { const known = new Map([...found, ...loaded()].map((r) => [r.id, r])); return [...known.values()].map(read); };
+const shown = () => (find ? found : loaded()).map(read).filter((c) => !only || c.channel_id === only);
 /* What the list has on screen, top to bottom. A search looks through handled cards too. */
 const listed = () => { const s = shown(); return [...s.filter(asks), ...s.filter(alerts), ...(past || find ? s.filter((c) => !waiting(c)) : [])]; };
 const waiting = (c) => c.status === "pending";
@@ -91,7 +94,10 @@ function load() {
   loading = (async () => {
     try {
       const [list, me, all] = await Promise.all(["requests?limit=60", "users/me", "channels"].map((path) => api("GET", "/api/v1/" + path)));
-      data = { cards: list.requests, channels: all.channels, device: me.current_device, at: Date.now() };
+      const done = list.requests.filter((r) => r.status !== "pending"), end = done.at(-1)?.created_at || "";
+      // A new card pushes the oldest off the first page, so keep it with the older ones.
+      if (older.of !== null) older.cards = [...older.cards, ...data.cards.filter((r) => r.status !== "pending" && r.created_at <= end && !older.cards.some((o) => o.id === r.id))].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+      data = { cards: list.requests, next: list.next_cursor || null, channels: all.channels, device: me.current_device, at: Date.now() };
       online(true);
       nod.call("save", { text: JSON.stringify(data) });
     } catch (error) { if (shell.paired) online(false, error); }
@@ -101,6 +107,17 @@ function load() {
     if (again) { again = false; load(); }
   })();
   return loading;
+}
+async function more() {
+  const of = only || "";
+  if (older.of !== of) older = { of, cards: [], next: data.next };
+  const { next } = older;
+  try {
+    const list = await api("GET", `/api/v1/requests?limit=60&before=${encodeURIComponent(next)}${of && `&channel_id=${encodeURIComponent(of)}`}`);
+    if (older.of !== of || older.next !== next) return; // on to another channel, or a second tap got here first
+    older = { of, cards: [...older.cards, ...list.requests], next: list.next_cursor || null };
+  } catch (error) { say(error.message); }
+  draw();
 }
 const count = () => { const ids = data.cards.map(read).filter(waiting).map((c) => c.id); nod.call("badge", { count: ids.length, body: ids }); };
 /* Opening the app always starts with a reconnect, so it is worth a word only when it lasts. */
@@ -123,7 +140,7 @@ async function answer(card, option, text) {
 }
 const sentence = (s) => { s = s.replace(/^(bad request|conflict): /i, ""); return s[0].toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? "" : "."); };
 function replace(request) {
-  for (const list of [data.cards, found]) { const at = list.findIndex((r) => r.id === request.id); if (at >= 0) list[at] = request; }
+  for (const list of [data.cards, older.cards, found]) { const at = list.findIndex((r) => r.id === request.id); if (at >= 0) list[at] = request; }
 }
 let sayTimer;
 function say(text) { const box = document.getElementById("say"); box.textContent = text; box.className = "on"; clearTimeout(sayTimer); sayTimer = setTimeout(() => (box.className = ""), 5000); }
@@ -166,14 +183,14 @@ function channelList() {
 }
 function railPane() {
   return h("nav", { class: "pane rail", "aria-label": "Channels" }, h("div", { class: "scroll", "data-scroll": "rail" }, channelList()),
-    btn([h("span", { class: "em" }, ICON.settings()), h("span", {}, "Settings")], () => { page = "settings"; draw(); }, "channel", { "aria-current": page === "settings" ? "true" : null }));
+    btn([h("span", { class: "em" }, ICON.settings()), h("span", {}, "Settings")], openSettings, "channel", { "aria-current": page === "settings" ? "true" : null }));
 }
 function listPane() {
   const all = shown(), a = all.filter(asks), b = all.filter(alerts), done = all.filter((c) => !waiting(c));
   const mark = (c) => (wide() && page === "card" && open === c.id ? "true" : null);
   return h("section", { class: "pane list" },
     h("header", {}, rail() ? h("h1", {}, only ? channelName(only) : "All cards")
-      : h("h1", {}, btn([only && emoji(only, true), h("span", {}, only ? channelName(only) : "All cards"), ICON.down()], () => { picking = !picking; draw(); }, "title", { "aria-expanded": String(picking), "aria-label": `${only ? channelName(only) : "All cards"}, choose a channel` })), iconBtn("search", "Search", () => { find === null ? search("") : (find = null, found = []); draw(); document.querySelector("[data-key=find]")?.focus(); }), !rail() && iconBtn("settings", "Settings", () => { page = "settings"; picking = false; draw(); })),
+      : h("h1", {}, btn([only && emoji(only, true), h("span", {}, only ? channelName(only) : "All cards"), ICON.down()], () => { picking = !picking; draw(); }, "title", { "aria-expanded": String(picking), "aria-label": `${only ? channelName(only) : "All cards"}, choose a channel` })), iconBtn("search", "Search", () => { find === null ? search("") : (find = null, found = []); draw(); document.querySelector("[data-key=find]")?.focus(); }), !rail() && iconBtn("settings", "Settings", openSettings)),
     picking && !rail() && h("div", { class: "over", onclick: (e) => { if (e.target === e.currentTarget) { picking = false; draw(); } } }, h("nav", { class: "menu", "aria-label": "Channels" }, channelList())),
     h("div", { class: "scroll", "data-scroll": "list" },
       offline && h("p", { class: "note" }, data.at ? `Offline. Last updated ${clock(data.at)}.` : "Can't reach the server."),
@@ -183,7 +200,7 @@ function listPane() {
       b.length > 0 && [section("Alerts", b.length > 1 && act("Clear all", () => b.forEach((c) => answer(c, { id: "dismiss" })))), b.map((c) => h("div", { class: "row alert", "aria-current": mark(c) },
         btn([emoji(c.channel_id), h("span", { class: "open" }, h("b", {}, c.title), facts(c))], () => show(c.id), "open lead"), btn(ICON.tick(), () => answer(c, { id: "dismiss" }), "tick", { "aria-label": `Clear ${c.title}`, disabled: busy.has(c.id) })))],
       !a.length && !b.length && h("p", { class: "empty" }, find ? (done.length ? "" : "No cards match.") : data.at ? "Nothing needs you." : "Loading…"),
-      done.length > 0 && [find ? section("Handled") : h("div", { class: "sec" }, h("h2", {}, btn(["Handled", ICON.down()], () => { past = !past; draw(); }, "fold", { "aria-expanded": String(past) }))), (past || find) && done.map((c) => { const [word, tint] = outcome(c); return btn([emoji(c.channel_id), h("b", {}, c.title), h("span", { class: "out " + tint }, word)], () => show(c.id), "row done", { "aria-current": mark(c) }); })]));
+      (done.length > 0 || !find && paged().next) && [find ? section("Handled") : h("div", { class: "sec" }, h("h2", {}, btn(["Handled", ICON.down()], () => { past = !past; draw(); }, "fold", { "aria-expanded": String(past) }))), (past || find) && done.map((c) => { const [word, tint] = outcome(c); return btn([emoji(c.channel_id), h("b", {}, c.title), h("span", { class: "out " + tint }, word)], () => show(c.id), "row done", { "aria-current": mark(c) }); }), past && !find && paged().next && btn("Show older", more, "act older", { "data-key": "older" })]));
 }
 
 const near = (url) => { const at = new URL(url).hostname; return at === host().split(":")[0] || at.endsWith(".ts.net"); };
@@ -270,6 +287,11 @@ function footer(c) {
     btn([signs(o) && key(), label(c, o)], () => choose(c, o), "btn wide" + (grants(o) ? " main" : refuses(o) || o.destructive ? " no" : ""), { disabled: busy.has(c.id) })));
 }
 
+function openSettings() {
+  page = "settings"; picking = false; draw();
+  // System Settings can change this one too.
+  if (shell.login !== undefined) nod.call("login").then((now) => { if (now !== shell.login) { shell.login = now; draw(); } }).catch(() => {});
+}
 function settingsPane() {
   const p = data.device?.notification_preferences || { hide_content: false, muted_channels: [], snoozed_until: null };
   const set = async (change) => {
@@ -281,7 +303,7 @@ function settingsPane() {
   const follow = async (c, was, to) => {
     const others = p.muted_channels.filter((id) => id !== c.id);
     if ((was === "off") !== (to === "off")) {
-      try { await api("PUT", `/api/v1/devices/me/subscriptions/${c.id}`, { subscribed: to !== "off" }); c.subscribed = to !== "off"; if (only === c.id) only = null; }
+      try { await api("PUT", `/api/v1/devices/me/subscriptions/${c.id}`, { subscribed: to !== "off" }); c.subscribed = to !== "off"; older = { of: null, cards: [], next: null }; if (only === c.id) only = null; }
       catch (error) { say(error.message); return draw(); }
     }
     await set({ muted_channels: to === "quiet" ? [...others, c.id] : others });
@@ -306,6 +328,9 @@ function settingsPane() {
         : line(h("span", {}, "Pause"), act("1 hour", () => set({ snoozed_until: new Date(Date.now() + HOUR).toISOString() })), act("Until morning", () => set({ snoozed_until: morning().toISOString() }))),
       line(h("span", {}, "Hide what cards say"), toggle("Hide what cards say", p.hide_content, (e) => set({ hide_content: e.target.checked }))),
       section("This device"),
+      shell.login !== undefined && line(h("span", {}, "Open Nod when this Mac starts"), toggle("Open Nod when this Mac starts", shell.login, async (e) => {
+        const was = shell.login; shell.login = e.target.checked;
+        try { shell.login = await nod.call("login", { on: shell.login }); } catch (error) { shell.login = was; say(error.message); } draw(); })),
       line(h("input", { class: "name", "aria-label": "Device name", value: data.device?.name || "", "data-key": "name", onchange: async (e) => {
         try { data.device = (await api("PUT", `/api/v1/users/me/devices/${data.device.id}`, { name: e.target.value.trim() })).device; say("Renamed."); } catch (error) { say(error.message); } draw(); } })),
       line(h("span", {}, host()), act(armed === "leave" ? "Tap again to disconnect" : "Disconnect", () => { if (armed !== "leave") { armed = "leave"; return draw(); } leave(); })),
@@ -315,7 +340,7 @@ async function leave() {
   armed = null;
   try { await api("DELETE", `/api/v1/users/me/devices/${data.device.id}`); } catch { /* It may be gone already, or offline: forget it here either way. */ }
   await nod.call("unpair");
-  shell.paired = null; trouble = ""; data = { cards: [], channels: [], device: null, at: null }; open = null; only = null; page = "pair"; draw();
+  shell.paired = null; trouble = ""; data = { cards: [], channels: [], device: null, at: null }; older = { of: null, cards: [], next: null }; open = null; only = null; page = "pair"; draw();
 }
 let pairing = false;
 function pairPane() {

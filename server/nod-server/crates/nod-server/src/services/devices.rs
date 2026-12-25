@@ -141,9 +141,10 @@ pub(crate) async fn update_subscription(
     request: UpdateSubscriptionRequest,
 ) -> Result<(), ApiError> {
     db::set_subscription(&state.pool, &device.id, channel_id, request.subscribed).await?;
-    let envelope = sync::device_update(
+    let envelope = sync::targeted_envelope(
         "subscription_updated",
         json!({ "device_id": device.id, "channel_id": channel_id, "subscribed": request.subscribed }),
+        vec![device.user_id.clone()],
     );
     let _ = state.sync.send(envelope);
     Ok(())
@@ -162,9 +163,10 @@ pub(crate) async fn clear_channel(
             &json!({ "device_id": device.id, "channel_id": channel_id }),
         )
         .await;
-    let _ = state.sync.send(sync::device_update(
+    let _ = state.sync.send(sync::targeted_envelope(
         "cleared",
         json!({ "device_id": device.id, "channel_id": channel_id }),
+        vec![device.user_id.clone()],
     ));
     Ok(())
 }

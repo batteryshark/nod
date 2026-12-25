@@ -191,9 +191,8 @@ cargo test --locked -p nod-server --test e2e_smoke smoke_deployed_instance -- --
 ```
 
 The smoke enrolls temporary devices, receives a request through the sync
-WebSocket, and submits a signed decision. Its temporary users initially
-subscribe to `default`, so concurrent issuer traffic could include them as
-recipients. Successful cleanup revokes/deletes the temporary resources but
+WebSocket, and submits a signed decision. Its temporary users are only in its
+own channel. Successful cleanup revokes/deletes the temporary resources but
 retains tombstones and audit evidence; failed runs may need manual cleanup.
 For migration rehearsal, use a consistent copy of the database without the
 `NOD_APNS_DIRECT_*` settings, block its outbound network, and expose that

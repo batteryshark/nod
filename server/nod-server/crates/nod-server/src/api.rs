@@ -18,6 +18,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/admin", get(admin::admin_page))
         .route("/admin/", get(admin::admin_page))
+        .route("/admin/emoji.txt", get(admin::admin_emoji))
         .route(
             "/admin/session",
             post(admin::create_admin_session).delete(admin::delete_admin_session),

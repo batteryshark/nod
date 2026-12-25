@@ -42,6 +42,7 @@ svg { width:20px; height:20px; flex:none; fill:none; stroke:currentColor; stroke
 .sec { display:flex; justify-content:space-between; align-items:center; min-height:28px; margin:14px 0 4px; color:var(--soft); font-size:.86em; font-weight:600; }
 .sec h2 { font-size:inherit; font-weight:inherit; } .fold { display:flex; align-items:center; gap:2px; min-height:28px; } .fold svg { width:18px; height:18px; transition:transform .15s; } .fold[aria-expanded=false] svg { transform:rotate(-90deg); }
 .note { color:var(--soft); font-size:.9em; padding:6px 0; } .note.bad, .bad { color:var(--bad); } .good { color:var(--good); } .soft { color:var(--soft); }
+.older { display:block; min-height:var(--tap); }
 .empty { padding:44px 10px; text-align:center; color:var(--soft); }
 
 .row { display:flex; gap:10px; align-items:center; width:calc(100% + 16px); margin:0 -8px; padding:8px; border-radius:10px; }
