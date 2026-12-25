@@ -404,7 +404,18 @@ function pairPane() {
 
 /* ---------- screen ---------- */
 const wide = () => innerWidth >= 640, rail = () => innerWidth >= 820;
+/* Drawing replaces every button, so it waits while a finger is down, and a moment longer for the click. The browser may
+   still send the click to what has since come to lie there. That is not what was pressed, so it doesn't count. */
+let pressed = null, held = 0, late = false;
+const hold = (ms) => { clearTimeout(held); held = setTimeout(release, ms); };
+function release() { clearTimeout(held); held = 0; setTimeout(() => { if (late) draw(); }); }
+addEventListener("pointerdown", (e) => { if (!e.isPrimary || e.button) return; pressed = e.target; if (!pressed.closest("select")) hold(5000); }, true); // a menu may never say it closed
+addEventListener("pointerup", (e) => { if (held && e.isPrimary) hold(500); }, true);
+for (const name of ["pointercancel", "contextmenu"]) addEventListener(name, release, true);
+addEventListener("click", (e) => { if (e.detail && pressed && !pressed.isConnected) { e.stopPropagation(); e.preventDefault(); } pressed = null; release(); }, true);
 function draw() {
+  late = held > 0;
+  if (late) return;
   const root = document.getElementById("app"), was = document.activeElement, focus = was?.dataset?.key, at = focus && was.selectionStart, end = focus && was.selectionEnd;
   const scrolls = Object.fromEntries([...document.querySelectorAll("[data-scroll]")].map((el) => [el.dataset.scroll, el.scrollTop]));
   if (!shell.paired) page = "pair";

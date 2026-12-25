@@ -1,6 +1,6 @@
 /* The app's interface against a real server, through dev/shell.mjs.
      node --test    after cargo build -p nod-server -p nod-verify, with Node 24.8 or later. SHOTS=dir keeps screenshots.
-     BROWSER=webkit runs it in what the iPhone and Mac apps use. */
+     BROWSER=webkit runs it in what the iPhone and Mac apps use. On GitHub, npm test does both. */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -566,6 +566,60 @@ test("a huge or crafted card stays quick, and shows all its text", async () => {
     }, [made.request_id, "Endless " + n]);
     assert.ok(took < 3000, `card ${n} took ${took} ms`);
     await api("POST", `/api/v1/requests/${made.request_id}/cancel`, null, issuer);
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("a tap counts when the screen changes under the finger, and only for what it pressed", async () => {
+  const { page, errors, test: look } = await device(18944, "ios", { width: 390, height: 844 }, { hasTouch: true, isMobile: !process.env.BROWSER });
+  const chrome = !process.env.BROWSER && await page.context().newCDPSession(page);
+  const mouse = { down: async (x, y) => { await page.mouse.move(x, y); await page.mouse.down(); }, up: () => page.mouse.up() };
+  // Only Chromium lets a test keep a finger down.
+  const finger = { down: (x, y) => chrome.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] }), up: () => chrome.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }) };
+  // In one step, because a redraw in between would take the button away.
+  const at = async (name) => (await page.waitForFunction((name) => { const b = [...document.querySelectorAll("button")].find((b) => b.textContent.includes(name))?.getBoundingClientRect(); return b && [b.x + b.width / 2, b.y + b.height / 2]; }, name)).jsonValue();
+  const title = () => page.evaluate(() => document.querySelector(".card h1")?.textContent), waits = async (id) => (await decision(id)).status === "pending";
+  const list = async () => { await page.evaluate(() => { page = "list"; draw(); }); };
+
+  for (const [by, press] of Object.entries(chrome ? { mouse, finger } : { mouse })) {
+    // A new card pushes the rows down, so another card now lies under the finger.
+    const one = await card({ title: `${by} one`, options: yesNo });
+    await page.getByText(`${by} one`).waitFor(); await page.waitForTimeout(300);
+    await press.down(...await at(`${by} one`));
+    const two = await card({ title: `${by} two`, options: yesNo });
+    await soon(() => page.evaluate((id) => data.cards.some((c) => c.id === id), two.request_id), true); await page.waitForTimeout(100);
+    await press.up();
+    await soon(title, `${by} one`);
+    await list(); await page.getByText(`${by} two`).waitFor();
+
+    // An alert opens another card, with its own Approve in the same place.
+    await page.getByText(`${by} one`).click(); await soon(title, `${by} one`);
+    await press.down(...await at("Approve"));
+    await page.evaluate((id) => nodEvent("show", id), two.request_id); await page.waitForTimeout(300);
+    await press.up();
+    assert.equal((await answered(one.request_id)).decision.option_id, "approve");
+    assert.ok(await waits(two.request_id));
+    await soon(title, `${by} two`);
+
+    // A finger that slides off presses nothing, and one that stays down can't hold up the screen for good.
+    await press.down(...await at("Approve")); await page.evaluate(() => { page = "list"; draw(); });
+    assert.equal(await title(), `${by} two`);
+    if (by === "mouse") await page.mouse.move(195, 300); else await chrome.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+    if (by === "mouse") await press.up();
+    await soon(title, undefined);
+    const three = await card({ title: `${by} three`, options: yesNo });
+    await page.getByText(`${by} two`).click(); await soon(title, `${by} two`);
+    await press.down(...await at("Approve")); await page.evaluate((id) => nodEvent("show", id), three.request_id);
+    await page.waitForTimeout(5300); assert.equal(await title(), `${by} three`);
+    await press.up(); await page.waitForTimeout(700);
+    assert.ok(await waits(two.request_id)); assert.ok(await waits(three.request_id));
+
+    // The next tap counts again, and so does the keyboard.
+    await page.getByRole("button", { name: "Approve" }).click(); await answered(three.request_id);
+    await page.evaluate((id) => nodEvent("show", id), two.request_id); await soon(title, `${by} two`); await page.waitForTimeout(500);
+    await page.getByRole("button", { name: "Reject" }).focus(); await page.keyboard.press("Enter");
+    assert.equal((await answered(two.request_id)).decision.option_id, "reject");
+    await list();
   }
   assert.deepEqual(errors, []);
 });
