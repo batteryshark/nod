@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.1.0 - 2026-12-24
+
+- **Security:** only an admin puts someone in a channel. Before, anyone paired with the server could join any channel.
+- **Admin page**: add and edit channels from the sidebar, move senders, manage people, pick emoji from a list, and send a test
+  card that asks for an approval.
+- **App**: older handled cards, and opening Nod when the Mac starts.
+- A card can link to a conversation in OpenChamber.
+
+Full notes: [docs/release-notes/v2.1.0.md](docs/release-notes/v2.1.0.md)
+
 ## v2.0.1 - 2026-12-24
 
 The first published v2.
