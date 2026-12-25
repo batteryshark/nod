@@ -42,7 +42,6 @@ button { cursor:pointer; }
 .link { border:0; background:none; padding:4px 0; min-height:28px; color:var(--accent); font-weight:550; }
 .link:hover { text-decoration:underline; }
 .field { width:100%; min-height:36px; padding:6px 10px; border:1px solid var(--line); border-radius:8px; background:var(--page); }
-select.field { width:auto; min-height:32px; padding:4px 8px; }
 
 /* Shell */
 #app { display:grid; grid-template-columns:272px minmax(0,1fr); height:100%; }
@@ -54,6 +53,7 @@ select.field { width:auto; min-height:32px; padding:4px 8px; }
 .rail h2 { font-size:12px; font-weight:600; color:var(--soft); }
 .sec { display:flex; align-items:center; justify-content:space-between; padding:14px 8px 2px; }
 .sec .link { font-size:13px; }
+.sec span { display:flex; gap:14px; }
 .item { display:flex; align-items:center; gap:8px; width:100%; min-height:32px; padding:4px 8px; border:0; border-radius:7px; background:none; text-align:left; }
 .item:hover { background:var(--hover); }
 .item[aria-current=page] { background:var(--pick); font-weight:600; }
@@ -62,6 +62,10 @@ select.field { width:auto; min-height:32px; padding:4px 8px; }
 .item .flag { color:var(--bad); font-size:12.5px; font-weight:600; white-space:nowrap; }
 .item .em { width:20px; text-align:center; flex:none; font-size:15px; }
 .item.sub { padding-left:36px; }
+.chan { display:flex; } .chan .item { flex:1; min-width:0; }
+.pen { flex:none; width:32px; border:0; border-radius:7px; background:none; color:var(--soft); display:grid; place-items:center end; padding:0 8px; }
+.pen:hover { background:var(--hover); color:var(--ink); }
+.pen svg { width:15px; height:15px; }
 .item svg { flex:none; width:20px; height:18px; color:var(--soft); }
 .foot { margin-top:auto; padding-top:14px; }
 .foot .line { display:flex; justify-content:space-between; align-items:center; padding:6px 8px 0; font-size:12.5px; color:var(--soft); }
@@ -145,8 +149,10 @@ dialog legend { font-weight:550; padding:0; margin-bottom:4px; }
 .opt { display:flex; align-items:center; gap:9px; min-height:34px; padding:2px 8px; margin:0 -8px; border-radius:7px; }
 .opt:hover { background:var(--hover); }
 .opt input { width:16px; height:16px; margin:0; accent-color:var(--accent); }
-.newch { display:grid; grid-template-columns:52px 1fr; gap:8px; padding:4px 0 0 25px; }
-.newch input:first-child { text-align:center; }
+.newch { display:grid; grid-template-columns:52px 1fr; gap:8px; }
+.newch label:first-child input { text-align:center; padding:6px 4px; }
+.newch .soft { grid-column:1/-1; }
+fieldset .newch { padding:4px 0 0 25px; }
 .end { display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap; }
 .end .left { margin-right:auto; }
 .err { color:var(--bad); font-weight:400; }
@@ -182,7 +188,7 @@ dialog legend { font-weight:550; padding:0; margin-bottom:4px; }
   .menu { display:inline-flex; align-items:center; gap:8px; }
   .top { padding:10px 14px 8px; } .body { padding:0 14px 40px; }
   .head h1 { flex:1 1 auto; font-size:18px; }
-  .item { min-height:42px; } .btn,.link,.seg button { min-height:40px; } .field { font-size:16px; min-height:40px; } select.field { min-height:40px; }
+  .item { min-height:42px; } .pen { width:44px; } .btn,.link,.seg button { min-height:40px; } .field { font-size:16px; min-height:40px; }
   .foot .link,  .probs li { grid-template-columns:1fr; gap:6px; } .probs .acts { order:1; }
   .tools .search { max-width:none; flex-basis:100%; }
   .seg { flex:1; } .seg button { flex:1; padding:4px 6px; }
@@ -233,6 +239,7 @@ const GLYPH = {
   mac: () => svg('<rect x="3.5" y="3" width="13" height="9" rx="1.5"/><path d="M1.5 15h17"/>'),
   key: () => svg('<circle cx="6.5" cy="9" r="3.5"/><path d="M10 9h8M15 9v3.5"/>'),
   all: () => svg('<rect x="3" y="2.5" width="14" height="5" rx="1.5"/><rect x="3" y="10.5" width="14" height="5" rx="1.5"/>'),
+  edit: () => svg('<path d="M3 17l1-4L14 3l3 3L7 16z"/>', "0 0 20 20"),
   gone: () => svg('<circle cx="10" cy="9" r="6.5"/><path d="M10 5.5V9l2.5 1.5"/>'),
 };
 const isPhone = (d) => d.platform === "ios" || d.platform === "watchos";
@@ -329,7 +336,7 @@ async function refresh() {
   const now = JSON.stringify([S, C, pane, Math.floor(Date.now() / MIN)]);
   if (now === last && !offline) return;
   last = now; offline = false;
-  if (document.activeElement?.tagName !== "SELECT") draw();
+  draw();
 }
 async function older() {
   const { next, of } = C;
@@ -372,9 +379,10 @@ function rail(at) {
   return h("nav", { class: "rail" + (ui.rail ? " show" : ""), "aria-label": "Setup" },
     h("div", { class: "brand" }, h("img", { src: ICON, alt: "" }), "Nod", h("span", { class: "soft" }, new URL(cardAddress()).host), h("button", { type: "button", class: "btn menu", onclick: () => { ui.rail = false; draw(); } }, "Close")),
     item("all", null, GLYPH.all(), "All cards"),
-    h("div", { class: "sec" }, h("h2", {}, "Channels and senders"), link("Add sender", addSender, { key: "add-sender" })),
+    h("div", { class: "sec" }, h("h2", {}, "Channels"), h("span", {}, link("Add channel", () => editChannel(), { key: "add-channel" }), link("Add sender", addSender, { key: "add-sender" }))),
     S.channels.map((c) => [
-      item("channel", c.id, h("span", { class: "em", "aria-hidden": "true" }, c.emoji), c.name),
+      h("div", { class: "chan" }, item("channel", c.id, h("span", { class: "em", "aria-hidden": "true" }, c.emoji), c.name),
+        h("button", { type: "button", class: "pen", key: "edit-" + c.id, title: "Edit " + c.name, "aria-label": "Edit " + c.name, onclick: () => editChannel(c) }, GLYPH.edit())),
       S.senders.filter((s) => s.channel_id === c.id).map(senderItem),
     ]),
     loose.length > 0 && [h("div", { class: "sec" }, h("h2", {}, "Old tokens, not tied to a channel")), loose.map(senderItem)],
@@ -451,7 +459,7 @@ function emptyList(at) {
     h("p", {}, "Refused cards are listed here too, so if you expected one, its sender never reached Nod. The sidebar shows when each one last did."));
   if (ui.only === "waiting") return h("div", { class: "none" }, "Nothing is waiting for you.");
   if (ui.only === "missed") return h("div", { class: "none" }, "Every card arrived.");
-  return h("div", { class: "none" }, h("p", {}, h("strong", {}, "No cards yet.")), at.kind === "channel" && !S.senders.some((s) => s.channel_id === at.id) && h("p", {}, "Nothing sends to this channel."));
+  return h("div", { class: "none" }, h("p", {}, h("strong", {}, "No cards yet.")), at.kind === "channel" && !S.senders.some((s) => s.channel_id === at.id) && h("p", {}, "Nothing sends to this channel. ", link("Add sender", addSender)));
 }
 let typing;
 function tools(at) {
@@ -469,8 +477,9 @@ function page(at) {
   const gone = (what) => h("main", {}, h("div", { class: "top" }, head(what, [])), h("div", { class: "body" }, h("div", { class: "none" }, h("p", {}, "It was removed, or the link is wrong."), link("Show all cards", () => go("all")))));
   if (at.kind === "sender") {
     const s = sender(at.id); if (!s) return gone("No such sender");
-    return cards(head(s.name, [btn("New token", () => newToken(s)), btn("Remove", () => removeSender(s), "bad")], [
-      h("label", {}, "Sends to ", h("select", { class: "field", key: "move", onchange: (e) => moveSender(s, e.target.value) }, !s.channel_id && h("option", { value: "", selected: true, disabled: true }, "Whatever its script names"), S.channels.map((c) => h("option", { value: c.id, selected: c.id === s.channel_id }, `${c.emoji} ${c.name}`)))),
+    const to = channel(s.channel_id);
+    return cards(head(s.name, [btn("Move", () => moveSender(s), "", { key: "move" }), btn("New token", () => newToken(s)), btn("Remove", () => removeSender(s), "bad")], [
+      fact("Sends to", to ? `${to.emoji} ${to.name}` : "whatever its script names"),
       fact("Last heard from", s.last_used_at || s.last_card_at ? ago([s.last_used_at, s.last_card_at].filter(Boolean).sort().at(-1)) : "never"), fact("Cards kept", s.cards), fact("Added", shortDay(s.added_at))]));
   }
   if (at.kind === "channel") {
@@ -548,10 +557,14 @@ function removeSender(s) {
     toast(`Removed ${s.name}. Its token no longer works.`, async () => { await api("POST", tokenPath(s) + "/restore"); go("sender", s.id); });
   });
 }
-function moveSender(s, to) {
-  const from = s.channel_id, move = (id) => api("PUT", tokenPath(s), { channel_id: id });
-  document.activeElement?.blur();
-  act(async () => { await move(to); toast(`${s.name} now sends to ${channel(to).name}. Same token.`, from && (() => move(from))); });
+function moveSender(s) {
+  const from = s.channel_id ?? undefined, move = (id) => api("PUT", tokenPath(s), { channel_id: id }), to = pickChannel(from);
+  dialog(`Move ${s.name}`, form(async () => {
+    const id = await to.id();
+    if (id === from) return shut();
+    await move(id); await refresh(); shut();
+    toast(`${s.name} now sends to ${channel(id).name}. Same token.`, from && (() => move(from)));
+  }, h("p", {}, "Its token stays the same, so its script needs no change. Cards it already sent stay where they are."), to.el, end("Move")));
 }
 function deleteChannel(c) {
   const mine = S.senders.filter((s) => s.channel_id === c.id), them = mine.length === 1 ? "it" : "them";
@@ -601,35 +614,52 @@ function ask(title, body, yes, work) {
 }
 const slug = (s) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60);
 
+/** The emoji and name of a new channel, or of `c`. save() stores them and returns the channel's id. */
+function channelFields(c) {
+  const emoji = h("input", { class: "field", value: c?.emoji || "🔔", maxlength: 12, autocomplete: "off", onfocus: (e) => e.target.select() });
+  const name = h("input", { class: "field", value: c?.name || "", maxlength: 60, autocomplete: "off", autofocus: true });
+  const refuse = (why) => { name.focus(); throw new Failure(why); };
+  return { name, el: h("div", { class: "newch" }, h("label", { class: "f" }, "Emoji", emoji), h("label", { class: "f" }, "Channel name", name),
+    /Macintosh/.test(navigator.userAgent) && h("p", { class: "soft" }, "Control-Command-Space shows every emoji.")),
+  async save() {
+    const called = name.value.trim();
+    if (!called) refuse("Name the channel.");
+    if (S.channels.some((x) => x.id !== c?.id && x.name.toLowerCase() === called.toLowerCase())) refuse(`There is already a channel called ${called}.`);
+    let id = c?.id || slug(called) || "channel";
+    // A renamed channel keeps its id, so a new one may find its own taken. Saving under it would overwrite that channel.
+    if (!c) for (let n = 2, base = id; channel(id); n++) id = `${base}-${n}`;
+    await api("POST", "/channels", { id, name: called, emoji: emoji.value.trim() || "🔔" });
+    await refresh();
+    return id;
+  } };
+}
 function editChannel(c) {
-  const emoji = h("input", { class: "field", "aria-label": "Emoji", value: c.emoji, maxlength: 12 }), name = h("input", { class: "field", value: c.name, "aria-label": "Name", autofocus: true, required: true });
-  dialog("Edit channel", form(async () => {
-    await api("POST", "/channels", { id: c.id, name: name.value.trim(), emoji: emoji.value.trim() || "🔔" }); await refresh(); shut(); toast("Saved");
-  }, h("div", { class: "newch", style: "padding:0" }, emoji, name), end("Save")));
+  const fields = channelFields(c);
+  dialog(c ? "Edit channel" : "Add channel", form(async () => { const id = await fields.save(); if (!c) go("channel", id); shut(); toast(c ? "Saved" : `Added ${channel(id).name}`); }, fields.el, end(c ? "Save" : "Add channel")));
+}
+/** Which channel a sender sends to: one of these, or a new one that id() creates. `chosen` is the id to start on,
+    undefined for none; null stands for the new one. */
+function pickChannel(chosen) {
+  const fresh = channelFields(); fresh.el.hidden = true; fresh.name.removeAttribute("autofocus");
+  const opt = (id, label) => h("label", { class: "opt" }, h("input", { type: "radio", name: "ch", checked: id === chosen, onchange: () => { chosen = id; fresh.el.hidden = id !== null; if (id === null) fresh.name.focus(); } }), label);
+  return { el: h("fieldset", {}, h("legend", {}, "Sends to"), S.channels.map((c) => opt(c.id, `${c.emoji} ${c.name}`)), opt(null, "New channel"), fresh.el),
+  async id() {
+    if (chosen === null) chosen = await fresh.save(); // so a retry reuses it
+    if (!chosen) throw new Failure("Pick a channel.");
+    return chosen;
+  } };
 }
 function addSender() {
-  const at = where();
-  let chosen = at.kind === "channel" ? at.id : at.kind === "sender" ? sender(at.id)?.channel_id : null;
-  if (!channel(chosen)) chosen = channel("default") ? "default" : S.channels[0]?.id;
+  const at = where(), here = at.kind === "channel" ? at.id : at.kind === "sender" ? sender(at.id)?.channel_id : null;
+  const to = pickChannel(channel(here) ? here : channel("default") ? "default" : S.channels[0]?.id);
   const name = h("input", { class: "field", autofocus: true, autocomplete: "off", spellcheck: "false", maxlength: 100 });
-  const emoji = h("input", { class: "field", value: "🔔", "aria-label": "Emoji for the new channel", maxlength: 12 }), chName = h("input", { class: "field", placeholder: "Channel name", "aria-label": "Name of the new channel", maxlength: 60 });
-  const extra = h("div", { class: "newch", hidden: true }, emoji, chName);
-  const opt = (id, label) => h("label", { class: "opt" }, h("input", { type: "radio", name: "ch", checked: id === chosen, onchange: () => { chosen = id; extra.hidden = id !== null; if (id === null) chName.focus(); } }), label);
   dialog("Add sender", form(async () => {
     const called = name.value.trim();
     if (!called) { name.focus(); throw new Failure("Give it a name."); }
     if (S.senders.some((s) => s.name.toLowerCase() === called.toLowerCase())) { name.focus(); throw new Failure(`There is already a sender called ${called}. Each channel needs its own token, so give this one its own name.`); }
-    if (chosen === null) {
-      const label = chName.value.trim(), id = slug(label) || "channel-" + Date.now().toString(36);
-      if (!label) { chName.focus(); throw new Failure("Name the channel."); }
-      if (channel(id)) { chName.focus(); throw new Failure(`There is already a channel called ${channel(id).name}.`); }
-      await api("POST", "/channels", { id, name: label, emoji: emoji.value.trim() || "🔔" });
-      await refresh(); chosen = id; // so a retry reuses it
-    }
-    const made = await api("POST", "/issuer-tokens", { name: called, channel_id: chosen });
+    const made = await api("POST", "/issuer-tokens", { name: called, channel_id: await to.id() });
     go("sender", made.id); showToken(made, `${called} can send cards`);
-  }, h("label", { class: "f" }, "Name", name),
-    h("fieldset", {}, h("legend", {}, "Sends to"), S.channels.map((c) => opt(c.id, `${c.emoji} ${c.name}`)), opt(null, "New channel"), extra), end("Create token")));
+  }, h("label", { class: "f" }, "Name", name), to.el, end("Create token")));
 }
 function newToken(s) { ask(`New token for ${s.name}?`, h("p", {}, "The old token stops working at once."), "Replace token", async () => { const made = await api("POST", tokenPath(s) + "/replace"); showToken(made, `New token for ${s.name}`); return "stay"; }); }
 function showToken(made, title) {
