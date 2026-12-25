@@ -433,6 +433,7 @@ function problems() {
   if (!S.audit.healthy) row([h("strong", {}, "The audit log can't be written. "), S.audit.last_error], "Free up disk space on the server, then restart Nod.");
   return list.length ? h("ul", { class: "probs", "aria-label": "Needs fixing" }, list) : null;
 }
+const trying = (a) => ["queued", "sending"].includes(a.status);
 const missed = (c) => c.alerts.filter((a) => a.missed && device(a.device_id));
 function outcome(c) {
   const st = (cls, text) => h("span", { class: "st " + cls }, text), m = missed(c);
@@ -549,12 +550,12 @@ function cardPane(c) {
     if (c.people === 0) { verdict = "It reached nobody."; steps.push(step("no", "Nobody was in this channel", clock(c.at))); }
     for (const a of c.alerts) {
       if (a.status === "accepted") steps.push(step("", a.device, clock(a.at), say("Alert handed to Apple.")));
-      else if (a.missed) { const { why, fix } = alertTrouble(a.error || ""); steps.push(step("no", a.device, clock(a.at), say("No alert. " + why), device(a.device_id)?.no_alerts && say(fix, "fix"))); }
+      else if (a.missed) { const { why, fix } = alertTrouble(a.error || ""); steps.push(step("no", a.device, clock(a.at), say(trying(a) ? `No alert yet. ${why} Nod keeps trying while the card waits.` : "No alert. " + why), device(a.device_id)?.no_alerts && say(fix, "fix"))); }
       else if (a.status === "skipped" || a.status === "failed") steps.push(step("skip", a.device, clock(a.at), say("No alert. " + (WHY_SKIPPED[a.error] || a.error || ""))));
       else steps.push(step("wait", a.device, clock(a.at), say("Sending the alert.")));
     }
     if (c.people !== 0) for (const d of S.devices) if (!isPhone(d) && d.added_at <= c.at && ch?.members.includes(d.user_id)) steps.push(step("skip", d.name, "", say("Shows it while Nod is open.")));
-    verdict ??= bad.length ? `${bad[0].device} never got the alert.` : { pending: "It's waiting for an answer.", expired: "The deadline passed before anyone answered.", cancelled: `${c.sender} withdrew it.` }[c.status] || (isOwner(c.answer?.user_id) ? "You answered it." : `${person(c.answer?.user_id)?.name || "Someone"} answered it.`);
+    verdict ??= bad.length ? bad[0].device + (trying(bad[0]) ? " hasn't had the alert yet." : " never got the alert.") : { pending: "It's waiting for an answer.", expired: "The deadline passed before anyone answered.", cancelled: `${c.sender} withdrew it.` }[c.status] || (isOwner(c.answer?.user_id) ? "You answered it." : `${person(c.answer?.user_id)?.name || "Someone"} answered it.`);
     steps.push(c.status === "pending" ? step("wait", "Waiting for an answer", since(c.at), c.expires_at && say(`Until ${dayKey(c.expires_at) === dayKey(Date.now()) ? "" : shortDay(c.expires_at) + ", "}${clock(c.expires_at)}.`))
       : step(["expired", "cancelled"].includes(c.status) ? "skip" : "", ending(c).text, clock(c.ended_at), c.answer?.device && say(`On ${c.answer.device}${c.answer.signed ? ", signature checked" : ""}.`)));
   }
@@ -819,7 +820,7 @@ function joined(d) {
     const { cards } = await api("GET", "/cards?id=" + encodeURIComponent(sent)).catch(() => ({ cards: [] }));
     const a = cards[0]?.alerts.find((x) => x.device_id === d.id);
     if (a?.status === "accepted") { said(test, "Test alert handed to Apple"); watching = null; }
-    else if (a && !["queued", "sending"].includes(a.status)) { test.replaceChildren(h("span", { class: "badtext" }, "No alert. " + (a.missed ? alertTrouble(a.error || "").fix : WHY_SKIPPED[a.error] || a.error))); watching = null; }
+    else if (a && (a.missed || !trying(a))) { test.replaceChildren(h("span", { class: "badtext" }, "No alert. " + (a.missed ? alertTrouble(a.error || "").fix : WHY_SKIPPED[a.error] || a.error))); if (!trying(a)) watching = null; }
   };
   const offerKeys = (again) => keys.replaceChildren(h("span", {}, again ? "keys.json changed, copy it again" : "Pin its key where signatures are checked"), btn("Copy keys.json", async () => { if (await copyKeys()) { said(keys, "keys.json copied"); keys.done = true; } }, "main", { autofocus: !old }));
   const prev = old && row(`Remove the old ${old.name}, last online ${ago(old.last_seen_at)}`, btn("Remove", () => act(async () => { await api("DELETE", "/devices/" + encodeURIComponent(old.id)); said(prev, "Old one removed"); if (keys.done) offerKeys(true); keys.querySelector("button")?.focus(); }), "", { autofocus: true }));

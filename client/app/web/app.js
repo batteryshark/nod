@@ -100,9 +100,10 @@ function load() {
       data = { cards: list.requests, next: list.next_cursor || null, channels: all.channels, device: me.current_device, at: Date.now() };
       online(true);
       nod.call("save", { text: JSON.stringify(data) });
+      if (!again) count(); // counting removes the alerts of cards not in the list, and a newer card may be missing from it
     } catch (error) { if (shell.paired) online(false, error); }
     loading = null;
-    count(); draw();
+    draw();
     if (unread) { const id = unread; unread = null; if (open === id && cards().some((c) => c.id === id)) show(id); }
     if (again) { again = false; load(); }
   })();
@@ -134,7 +135,7 @@ async function answer(card, option, text) {
     if (reply.status >= 400) { say(reply.body?.message ? sentence(reply.body.message) : `The server answered ${reply.status}.`); load(); return; }
     delete draft[card.id];
     replace(reply.body.request);
-    count();
+    load();
   } catch (error) { say(error.message); }
   finally { busy.delete(card.id); armed = null; draw(); }
 }

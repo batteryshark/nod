@@ -13,7 +13,8 @@ const PAGE: usize = 60;
 
 /// An alert that should have reached a device and did not. `?1` is 1 when the
 /// server can push at all; without push, a device not signed up is expected.
-const MISSED: &str = "(p.status = 'failed' OR (?1 = 1 AND p.status = 'skipped' AND p.error = ?2))";
+/// Three tries (`MISSED_AFTER`) without luck count too, though Nod keeps trying.
+const MISSED: &str = "(p.status = 'failed' OR (p.status IN ('queued', 'sending') AND p.attempts >= 3) OR (?1 = 1 AND p.status = 'skipped' AND p.error = ?2))";
 
 #[derive(Serialize)]
 pub struct PanelChannel {

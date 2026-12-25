@@ -17,6 +17,7 @@ CI runs these and compiles both Apple apps.
 
 - [ ] Pair an iPhone with its camera and a Mac by typing the code
 - [ ] A card arrives with the iPhone app closed; tapping the alert opens that card and the app stays open
+- [ ] With an alert showing, cut the iPhone off from the server (not from the internet) and open Nod: the alert is still there
 - [ ] Approve and reject on each device: it asks for Face ID, Touch ID or the password, and `nod-verify` accepts the result against
       keys pinned from the admin page
 - [ ] An ordinary choice and a typed reply don't ask

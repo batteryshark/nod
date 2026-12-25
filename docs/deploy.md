@@ -357,10 +357,13 @@ keys live on the clients, so a server backup does not replace a device backup.
 ## Audit and delivery policies
 
 Push jobs are stored atomically with request creation and recovered after a
-restart. The server sends at most four concurrently and makes at most three
-attempts per device/request, with bounded timeouts and short backoff for
-transient failures. Permanent APNs rejections do not retry; an invalid-token
-rejection clears that token only if it is still current. A matching registered
+restart. The server sends at most four concurrently, with bounded timeouts.
+When Apple can't be reached or answers with a temporary error, it tries again
+for as long as the card waits for an answer: after 1 second, then after twice as
+long each time, up to 5 minutes. After three failed attempts the admin page
+lists the card under "Didn't arrive" until Apple accepts the alert. Permanent
+APNs rejections do not retry; an invalid-token rejection clears that token only
+if it is still current. A matching registered
 iOS/watchOS device reports push delivery; devices without a usable route or
 token report WebSocket delivery. Push acceptance does not prove the user saw a
 notification. Opening a card in the admin page shows what happened on each device. After a crash, a send may be retried even if Apple
@@ -368,7 +371,7 @@ already accepted it; a stable APNs collapse ID reduces duplicate alerts.
 Claims use a generation and a 90-second lease; attempts are reserved atomically
 before sending. Each task is bounded to 60 seconds, each provider call to 15.
 Every second, recovery handles expired or legacy unleased sending jobs without
-stealing healthy leases: exhausted attempts become failed, others requeue.
+stealing healthy leases, and queues them again.
 Stale owners cannot update progress or clear tokens.
 Collapse IDs do not guarantee exactly one physical notification.
 

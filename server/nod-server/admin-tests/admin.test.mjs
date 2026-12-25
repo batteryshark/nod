@@ -158,6 +158,15 @@ test("a test card can ask for an approval", async () => {
   await button("Close").click();
 });
 
+test("an alert Nod still tries to send isn't called lost", async () => {
+  const { id } = (await api("GET", "/api/v1/admin/cards?q=approval")).cards[0], db = new DatabaseSync(path.join(dir, "nod.sqlite"));
+  const set = (status) => db.prepare("UPDATE push_deliveries SET status = ?, attempts = 5, error = 'no route', lease_until = unixepoch() + 9999 WHERE request_id = ?").run(status, id);
+  set("queued"); await page.locator(".row", { hasText: "Test approval" }).click();
+  await sees("Robin's iPhone hasn't had the alert yet."); await sees("Nod keeps trying while the card waits.");
+  set("failed"); await sees("Robin's iPhone never got the alert."); set("accepted"); await sees("Alert handed to Apple.");
+  db.close(); await button("Close").click();
+});
+
 test("adds someone, chooses what reaches them, pairs their phone and removes them", async () => {
   const inside = async (id) => (await api("GET", "/api/v1/admin/overview")).channels.find((c) => c.id === id).members.sort();
   await button("Add person").click(); await button("Add person").last().click(); await sees("Give them a name.");
