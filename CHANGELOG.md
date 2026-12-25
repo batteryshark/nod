@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.3.0 - 2026-12-25
+
+Full notes: [docs/release-notes/v2.3.0.md](docs/release-notes/v2.3.0.md)
+
+- A card turns red, and says why, when something on it doesn't add up.
+- A tap counts when the list changes under your finger, and only for what you pressed.
+- A broken or huge card can't stop the app, and a link opens one address.
+- Only the apps change.
+
 ## v2.2.0 - 2026-12-25
 
 Full notes: [docs/release-notes/v2.2.0.md](docs/release-notes/v2.2.0.md)
