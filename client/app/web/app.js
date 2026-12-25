@@ -53,11 +53,20 @@ const host = () => { try { return new URL(shell.paired.server).host; } catch { r
 
 /* ---------- cards ---------- */
 /* Show the signed text itself. Only cards answered before it existed fall back to the plain fields. */
+const EMPTY = { title: "", summary: "", body_markdown: "", fields: [], links: [], options: [], notification: {} };
+/* The card with whatever it leaves out empty, or null if a part is of the wrong kind. */
+function whole(text) {
+  if (!text || typeof text !== "object") return null;
+  const c = { ...EMPTY, ...Object.fromEntries(Object.entries(text).filter(([, value]) => value !== null)) };
+  const words = (all, ...names) => Array.isArray(all) && all.every((one) => one && names.every((name) => typeof one[name] === "string"));
+  return [c.title, c.summary, c.body_markdown].every((s) => typeof s === "string") && words(c.fields, "label", "value") && words(c.links, "label", "url") && words(c.options, "id", "label", "kind") ? c : null;
+}
 function read(request) {
-  let text = request;
-  if (request.card) try { text = JSON.parse(request.card); } catch { return { ...request, broken: true, options: [] }; }
+  let text = null;
+  try { text = whole(request.card ? JSON.parse(request.card) : request); } catch { /* not a card */ }
+  if (!text) return { ...EMPTY, id: request.id, channel_id: request.channel_id, created_at: request.created_at, status: request.status, decision: request.decision, title: "A card Nod can't read", broken: "Nod can't read it." };
   const late = request.status === "pending" && text.expires_at && new Date(text.expires_at) <= Date.now();
-  return { ...text, id: request.id, card: request.card, status: late ? "expired" : request.status, decision: request.decision, broken: request.card && text.id !== request.id };
+  return { ...text, id: request.id, card: request.card, status: late ? "expired" : request.status, decision: request.decision, broken: request.card && text.id !== request.id && "It doesn't match what the server says it is." };
 }
 const paged = () => (older.of === (only || "") ? older : { cards: [], next: data.next });
 const loaded = () => { const first = new Set(data.cards.map((r) => r.id)); return [...data.cards, ...paged().cards.filter((r) => !first.has(r.id))]; };
@@ -66,7 +75,7 @@ const shown = () => (find ? found : loaded()).map(read).filter((c) => !only || c
 /* What the list has on screen, top to bottom. A search looks through handled cards too. */
 const listed = () => { const s = shown(); return [...s.filter(asks), ...s.filter(alerts), ...(past || find ? s.filter((c) => !waiting(c)) : [])]; };
 const waiting = (c) => c.status === "pending";
-const asks = (c) => waiting(c) && (c.options.length > 0 || c.answer_field);
+const asks = (c) => waiting(c) && (c.options.length > 0 || c.answer_field || c.broken); // a broken one is no alert, which opening it would clear
 const alerts = (c) => waiting(c) && !asks(c);
 const grants = (o) => o.kind === "approve" || o.kind === "approve_with_text";
 const refuses = (o) => o.kind === "reject" || o.kind === "reject_with_text";
@@ -84,10 +93,15 @@ const next = () => { const s = shown(); return s.find((c) => asks(c) && c.id !==
 
 /* What doesn't add up on a card. The text never changes, so once is enough. */
 const checked = new Map();
+const WHO = { nod: "Nod found something that doesn't add up", sender: "The sender says something doesn't add up", broken: "Nod won't answer this card", failed: "Nod couldn't check this card" };
 function odd(c) {
-  if (c.broken) return [];
+  if (c.broken) return [{ by: "broken", says: c.broken, more: "Ask whoever sent it to send it again." }];
   const text = c.card || JSON.stringify(c);
-  if (!checked.has(text)) checked.set(text, Check.card(c));
+  if (!checked.has(text)) {
+    let found;
+    try { found = Check.card(c); } catch { found = [{ by: "failed", says: "Something in its text stopped the check, so read it with care.", more: "Nod looks for misleading links, addresses and hidden text. Here it couldn't." }]; }
+    checked.set(text, found);
+  }
   return checked.get(text);
 }
 
@@ -175,7 +189,7 @@ const act = (label, onclick) => btn(label, onclick, "act");
 const iconBtn = (name, label, onclick) => btn(ICON[name](), onclick, "ic", { "aria-label": label });
 const key = () => (shell.platform === "ios" ? ICON.face : ICON.touch)();
 const section = (title, side) => h("div", { class: "sec" }, h("h2", {}, title), side);
-const flag = (c) => odd(c).length > 0 && h("span", { class: "flag" }, ICON.odd(), "Doesn't add up");
+const flag = (c) => odd(c).length > 0 && h("span", { class: "flag" }, ICON.odd(), odd(c)[0].by === "failed" ? "Not checked" : "Doesn't add up");
 const facts = (c, named) => h("span", { class: "meta" }, named ? [emoji(c.channel_id, true), `${channelName(c.channel_id)} · ${when(c.created_at)}`] : when(c.created_at), waiting(c) && c.expires_at && h("span", { class: "due" }, left(c.expires_at)));
 /* An alert asks for nothing, so opening it is enough: it clears here and on every other device. */
 function show(id) {
@@ -234,12 +248,12 @@ const ui = {
 
 /* Stays in view above the card, as the answer does below it. It is outside the sender's text, and says whose finding it is. */
 function warning(c) {
-  const all = odd(c), who = (f) => (f.by === "nod" ? "Nod found something that doesn't add up" : "The sender says something doesn't add up"), unfolded = whys === c.id;
+  const all = odd(c), who = (f) => WHO[f.by], unfolded = whys === c.id, most = unfolded ? 20 : 1;
   if (!all.length) return null;
   return h("section", { class: "odd", "aria-label": "Warning" },
     btn([ICON.odd(), h("span", { id: "odd" }, h("b", {}, who(all[0])), " ", h("span", {}, all[0].says)), ICON.down()], () => { whys = unfolded ? null : c.id; draw(); }, "why", { "aria-expanded": String(unfolded) }),
-    unfolded && all.map((f, n) => h("div", { class: "more-why" }, n > 0 && [h("b", {}, who(f)), h("p", {}, f.says)], h("p", {}, f.more))),
-    !unfolded && all.length > 1 && h("p", { class: "more-why" }, `And ${all.length - 1} more.`));
+    unfolded && all.slice(0, most).map((f, n) => h("div", { class: "more-why" }, n > 0 && [h("b", {}, who(f)), h("p", {}, f.says)], h("p", {}, f.more))),
+    all.length > most && h("p", { class: "more-why" }, `And ${all.length - most} more.`));
 }
 function cardPane() {
   const c = cards().find((x) => x.id === open);
@@ -251,7 +265,6 @@ function cardPane() {
     warning(c),
     h("div", { class: "scroll", "data-scroll": c.id }, h("article", {},
       h("h1", {}, c.title),
-      c.broken && h("p", { class: "note bad" }, "This card doesn't match what the server says it is, so Nod won't answer it."),
       c.summary && !repeats && h("p", {}, c.summary),
       c.image_url && ui.image(Markdown.safe(c.image_url), ""),
       h("div", { class: "md" }, Markdown.render(c.body_markdown || c.summary || "", ui)),
