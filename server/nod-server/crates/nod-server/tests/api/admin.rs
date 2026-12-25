@@ -484,6 +484,7 @@ async fn admin_can_manage_users_and_enroll_devices_to_users() {
         .any(|user| user["id"] == "owner"));
 
     app.create_user("paul", "Paul").await;
+    app.set_member("paul", "default", true).await;
     let (device_id, device_token) = app
         .enroll_device_for_user("Paul's Phone", "ios", Some("paul"))
         .await;

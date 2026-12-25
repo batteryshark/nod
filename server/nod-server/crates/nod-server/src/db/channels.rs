@@ -1,7 +1,7 @@
 use sqlx::SqlitePool;
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{get_device, now_string, rows::row_to_channel, validation::validate_id};
+use super::{get_device, is_owner, now_string, rows::row_to_channel, validation::validate_id};
 use crate::{
     error::ApiError,
     models::{Channel, CreateChannelRequest},
@@ -16,17 +16,27 @@ pub async fn list_channels(pool: &SqlitePool) -> Result<Vec<Channel>, ApiError> 
     rows.into_iter().map(row_to_channel).collect()
 }
 
+/// The owner sees every channel, anyone else only those they are in.
 pub async fn list_channels_for_device(
     pool: &SqlitePool,
     device_id: &str,
 ) -> Result<Vec<Channel>, ApiError> {
     let device = get_device(pool, device_id).await?;
-    list_channels_for_user(pool, &device.user_id).await
+    let see_all = is_owner(pool, &device.user_id).await?;
+    channels_with_subscriptions(pool, &device.user_id, see_all).await
 }
 
 pub async fn list_channels_for_user(
     pool: &SqlitePool,
     user_id: &str,
+) -> Result<Vec<Channel>, ApiError> {
+    channels_with_subscriptions(pool, user_id, true).await
+}
+
+async fn channels_with_subscriptions(
+    pool: &SqlitePool,
+    user_id: &str,
+    see_all: bool,
 ) -> Result<Vec<Channel>, ApiError> {
     let rows = sqlx::query(
         r#"
@@ -40,10 +50,12 @@ pub async fn list_channels_for_user(
         LEFT JOIN user_channel_subscriptions us
             ON us.channel_id = c.id
             AND us.user_id = ?
+        WHERE ? OR us.user_id IS NOT NULL
         ORDER BY c.name
         "#,
     )
     .bind(user_id)
+    .bind(see_all)
     .fetch_all(pool)
     .await?;
     rows.into_iter().map(row_to_channel).collect()
@@ -58,6 +70,7 @@ pub async fn create_channel(
         return Err(ApiError::BadRequest("channel name is required".to_string()));
     }
     let now = now_string();
+    let is_new = matches!(get_channel(pool, &req.id).await, Err(ApiError::NotFound));
     sqlx::query(
         r#"
         INSERT INTO channels (id, name, emoji, created_at)
@@ -73,8 +86,8 @@ pub async fn create_channel(
     .bind(&now)
     .execute(pool)
     .await?;
-    // A channel nobody belongs to accepts cards that reach no one.
-    if let Some(owner) = super::owner(pool).await? {
+    // A new channel nobody belongs to accepts cards that reach no one.
+    if let Some(owner) = super::owner(pool).await?.filter(|_| is_new) {
         sqlx::query(
             "INSERT OR IGNORE INTO user_channel_subscriptions (user_id, channel_id, subscribed, updated_at) VALUES (?, ?, 1, ?)",
         )

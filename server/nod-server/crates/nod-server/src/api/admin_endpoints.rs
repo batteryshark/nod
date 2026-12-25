@@ -52,9 +52,10 @@ pub(super) async fn create_user(
     auth::require_admin(&headers, state.config.admin_token()).await?;
     let user = db::create_user(&state.pool, req).await?;
     state.audit.record("user.upserted", &user).await;
-    let _ = state.sync.send(sync::device_update(
+    let _ = state.sync.send(sync::targeted_envelope(
         "user_updated",
         json!({ "user_id": &user.id }),
+        vec![user.id.clone()],
     ));
     Ok(Json(UserResponse { user }))
 }
@@ -68,9 +69,10 @@ pub(super) async fn update_admin_user(
     auth::require_admin(&headers, state.config.admin_token()).await?;
     let user = db::update_user(&state.pool, &user_id, req).await?;
     state.audit.record("user.updated", &user).await;
-    let _ = state.sync.send(sync::device_update(
+    let _ = state.sync.send(sync::targeted_envelope(
         "user_updated",
         json!({ "user_id": &user.id }),
+        vec![user.id.clone()],
     ));
     Ok(Json(UserResponse { user }))
 }
@@ -86,10 +88,6 @@ pub(super) async fn delete_admin_user(
         .audit
         .record("user.deleted", &json!({ "user_id": &user_id }))
         .await;
-    let _ = state.sync.send(sync::device_update(
-        "user_deleted",
-        json!({ "user_id": &user_id }),
-    ));
     Ok(Json(OkResponse::ok()))
 }
 
@@ -161,9 +159,7 @@ pub(super) async fn create_channel(
     auth::require_admin(&headers, state.config.admin_token()).await?;
     let channel = db::create_channel(&state.pool, req).await?;
     state.audit.record("channel.upserted", &channel).await;
-    let _ = state
-        .sync
-        .send(sync::channel_update("channel_updated", &channel));
+    let _ = state.sync.send(sync::channels_changed());
     Ok(Json(ChannelResponse { channel }))
 }
 
@@ -187,10 +183,7 @@ pub(super) async fn delete_admin_channel(
             &json!({ "channel_id": &channel_id, "senders_moved_to": &query.move_senders_to }),
         )
         .await;
-    let _ = state.sync.send(sync::device_update(
-        "channel_deleted",
-        json!({ "channel_id": &channel_id }),
-    ));
+    let _ = state.sync.send(sync::channels_changed());
     Ok(Json(OkResponse::ok()))
 }
 
@@ -228,8 +221,8 @@ pub(super) async fn update_admin_subscription(
     Json(req): Json<UpdateSubscriptionRequest>,
 ) -> Result<Json<OkResponse>, ApiError> {
     auth::require_admin(&headers, state.config.admin_token()).await?;
-    db::get_device(&state.pool, &device_id).await?;
-    db::set_subscription(&state.pool, &device_id, &channel_id, req.subscribed).await?;
+    let device = db::get_device(&state.pool, &device_id).await?;
+    db::set_membership(&state.pool, &device.user_id, &channel_id, req.subscribed).await?;
     state
         .audit
         .record(
@@ -241,9 +234,10 @@ pub(super) async fn update_admin_subscription(
             }),
         )
         .await;
-    let _ = state.sync.send(sync::device_update(
+    let _ = state.sync.send(sync::targeted_envelope(
         "subscription_updated",
         json!({ "device_id": &device_id, "channel_id": &channel_id, "subscribed": req.subscribed }),
+        vec![device.user_id],
     ));
     Ok(Json(OkResponse::ok()))
 }

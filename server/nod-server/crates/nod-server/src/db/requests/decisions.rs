@@ -1,7 +1,7 @@
 use chrono::Utc;
 use sqlx::{Sqlite, SqliteConnection, Transaction};
 
-use super::read::get_request_on;
+use super::read::{get_request_on, request_visible_to_user};
 use crate::{
     db::{now_string, validation::implicit_dismiss_option},
     error::ApiError,
@@ -106,18 +106,14 @@ async fn authorize_deciding_actor(
             "SELECT EXISTS(SELECT 1 FROM devices WHERE id = ? AND revoked_at IS NULL)",
         )
         .bind(&device.id)
-        .fetch_one(connection)
+        .fetch_one(&mut *connection)
         .await?;
         if !active {
             return Err(ApiError::Unauthorized);
         }
     }
     if let Some(user_id) = submission.actor_user_id {
-        if !request
-            .recipients
-            .iter()
-            .any(|recipient| recipient == user_id)
-        {
+        if !request_visible_to_user(connection, &request.id, user_id).await? {
             return Err(ApiError::Forbidden);
         }
     }

@@ -104,12 +104,7 @@ elif cmd == 'delete-channel':
 elif cmd == 'new-channel':
     cid, name = args
     api('POST', '/api/v1/admin/channels', {'id': cid, 'name': name})
-    for u in api('GET', '/api/v1/admin/users')['users']:
-        if not u.get('deleted_at'):
-            api('PUT', '/api/v1/admin/users/%s/subscriptions' % quote(u['id'], safe=''),
-                {'updates': [{'channel_id': cid, 'subscribed': True}]})
-            print('subscribed user', u.get('name', u['id']))
-    print('created channel', cid)
+    print('created channel %s; only you are in it' % cid)
 elif cmd == 'new-issuer':
     # A token belongs to one channel; Nod files its cards there whatever the card names.
     r = api('POST', '/api/v1/admin/issuer-tokens', {'name': args[0], 'channel_id': args[1]})

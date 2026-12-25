@@ -166,19 +166,23 @@ fn project_request_for_user(mut request: DecisionRequest, user_id: &str) -> Deci
     request
 }
 
+/// May they open and answer it? A card sent to a channel's people is lost with
+/// their place in the channel; one that names them stays.
 pub async fn request_visible_to_user(
-    pool: &SqlitePool,
+    executor: impl sqlx::SqliteExecutor<'_>,
     request_id: &str,
     user_id: &str,
 ) -> Result<bool, ApiError> {
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM request_recipients WHERE request_id = ? AND user_id = ?",
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM requests e
+            JOIN request_recipients r ON r.request_id = e.id AND r.user_id = ?1
+            LEFT JOIN user_channel_subscriptions s ON s.channel_id = e.channel_id AND s.user_id = ?1
+            WHERE e.id = ?2 AND (e.explicit_recipients = 1 OR s.user_id IS NOT NULL))",
     )
-    .bind(request_id)
     .bind(user_id)
-    .fetch_one(pool)
-    .await?;
-    Ok(count > 0)
+    .bind(request_id)
+    .fetch_one(executor)
+    .await?)
 }
 
 pub async fn request_created_by_issuer_token_id(

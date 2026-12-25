@@ -3,7 +3,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::broadcast;
 
-use crate::models::{Channel, DecisionRequest, SyncEnvelope};
+use crate::models::{DecisionRequest, SyncEnvelope};
 
 pub type SyncSender = broadcast::Sender<SyncEnvelope>;
 
@@ -24,8 +24,9 @@ pub fn request_for_users(
     targeted_envelope(kind, request_payload(request), target_user_ids)
 }
 
-pub fn channel_update(kind: &str, channel: &Channel) -> SyncEnvelope {
-    envelope(kind, ChannelUpdate { channel })
+/// Everyone hears this, so it doesn't say which channel: not everyone is in it.
+pub fn channels_changed() -> SyncEnvelope {
+    envelope("channels_changed", serde_json::json!({}))
 }
 
 pub fn device_update<T: Serialize>(kind: &str, payload: T) -> SyncEnvelope {
@@ -67,11 +68,6 @@ fn to_payload<T: Serialize>(payload: T) -> Value {
 #[derive(Serialize)]
 struct RequestUpdate {
     request: nod_proto::Request,
-}
-
-#[derive(Serialize)]
-struct ChannelUpdate<'a> {
-    channel: &'a Channel,
 }
 
 #[cfg(test)]

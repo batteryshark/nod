@@ -263,6 +263,17 @@ impl TestApp {
         assert_eq!(status, StatusCode::OK, "{value}");
     }
 
+    /// Puts someone in a channel or takes them out, as an admin.
+    pub(crate) async fn set_member(&self, user_id: &str, channel_id: &str, member: bool) {
+        let body = json!({ "updates": [{ "channel_id": channel_id, "subscribed": member }] });
+        self.admin(
+            Method::PUT,
+            &format!("/users/{user_id}/subscriptions"),
+            Some(body),
+        )
+        .await;
+    }
+
     pub(crate) async fn issuer_token(&self) -> String {
         self.issuer_token_for("default").await
     }

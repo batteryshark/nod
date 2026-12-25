@@ -21,7 +21,16 @@ pub struct PanelChannel {
     name: String,
     emoji: String,
     cards: i64,
+    /// Who gets its cards, and who is in it but turned it off.
     members: Vec<String>,
+    off: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct PanelPerson {
+    id: String,
+    name: String,
+    added_at: String,
 }
 
 #[derive(Serialize)]
@@ -71,6 +80,7 @@ pub struct PanelRemoved {
 
 #[derive(Serialize)]
 pub struct Setup {
+    people: Vec<PanelPerson>,
     channels: Vec<PanelChannel>,
     senders: Vec<PanelSender>,
     devices: Vec<PanelDevice>,
@@ -118,12 +128,27 @@ async fn recent_refusals(pool: &SqlitePool) -> Result<Vec<Refusal>, ApiError> {
 }
 
 pub async fn panel_setup(pool: &SqlitePool, push_enabled: bool) -> Result<Setup, ApiError> {
+    let people = sqlx::query(
+        "SELECT id, name, created_at FROM users WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE, id",
+    )
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|row| PanelPerson {
+        id: row.get("id"),
+        name: row.get("name"),
+        added_at: row.get("created_at"),
+    })
+    .collect();
     let channels = sqlx::query(
         "SELECT c.id, c.name, c.emoji,
             (SELECT COUNT(*) FROM requests r WHERE r.channel_id = c.id) AS cards,
             (SELECT json_group_array(s.user_id) FROM user_channel_subscriptions s
              JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL
-             WHERE s.channel_id = c.id AND s.subscribed = 1) AS members
+             WHERE s.channel_id = c.id AND s.subscribed = 1) AS members,
+            (SELECT json_group_array(s.user_id) FROM user_channel_subscriptions s
+             JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL
+             WHERE s.channel_id = c.id AND s.subscribed = 0) AS off
          FROM channels c ORDER BY c.id != 'default', c.name COLLATE NOCASE",
     )
     .fetch_all(pool)
@@ -136,6 +161,7 @@ pub async fn panel_setup(pool: &SqlitePool, push_enabled: bool) -> Result<Setup,
             emoji: row.get("emoji"),
             cards: row.get("cards"),
             members: serde_json::from_str(row.get("members"))?,
+            off: serde_json::from_str(row.get("off"))?,
         })
     })
     .collect::<Result<_, ApiError>>()?;
@@ -217,6 +243,7 @@ pub async fn panel_setup(pool: &SqlitePool, push_enabled: bool) -> Result<Setup,
     }
     removed.sort_by(|a, b| b.removed_at.cmp(&a.removed_at));
     Ok(Setup {
+        people,
         channels,
         senders,
         devices,
@@ -316,6 +343,7 @@ pub struct PanelCard {
 struct Answer {
     kind: String,
     label: String,
+    user_id: Option<String>,
     device: Option<String>,
     signed: bool,
 }
@@ -442,6 +470,7 @@ fn card(row: &SqliteRow) -> Result<PanelCard, ApiError> {
         answer: decision.map(|decision| Answer {
             kind: text(&decision, "option_kind").unwrap_or_default(),
             label: text(&decision, "option_label").unwrap_or_default(),
+            user_id: text(&decision, "actor_user_id"),
             device: row.get("answered_on"),
             signed: decision["signature"]["verified"] == true,
         }),
