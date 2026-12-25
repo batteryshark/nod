@@ -58,8 +58,9 @@ const EMPTY = { title: "", summary: "", body_markdown: "", fields: [], links: []
 function whole(text) {
   if (!text || typeof text !== "object") return null;
   const c = { ...EMPTY, ...Object.fromEntries(Object.entries(text).filter(([, value]) => value !== null)) };
-  const words = (all, ...names) => Array.isArray(all) && all.every((one) => one && names.every((name) => typeof one[name] === "string"));
-  return [c.title, c.summary, c.body_markdown].every((s) => typeof s === "string") && words(c.fields, "label", "value") && words(c.links, "label", "url") && words(c.options, "id", "label", "kind") ? c : null;
+  const words = (all, ...names) => Array.isArray(all) && all.every((one) => one && names.every((name) => typeof one[name] === "string")), maybe = (...all) => all.every((s) => s == null || typeof s === "string");
+  return [c.title, c.summary, c.body_markdown].every((s) => typeof s === "string") && words(c.fields, "label", "value") && words(c.links, "label", "url") && words(c.options, "id", "label", "kind")
+    && maybe(c.image_url, c.notification.title, c.notification.body, ...c.options.flatMap((o) => [o.description, o.text_placeholder])) ? c : null;
 }
 function read(request) {
   let text = null;
@@ -320,7 +321,7 @@ function footer(c) {
   if (!c.options.length) return h("footer", {}, btn("Clear", () => answer(c, { id: "dismiss" }), "btn wide", { disabled: busy.has(c.id) }));
   const { bar, rest } = split(c), noting = draft[c.id] && !draft[c.id].option;
   return h("footer", { class: bar.length > 1 ? "two" : bar.length ? null : "bare" },
-    btn(!rest.length ? "More of this card below" : bar.length ? `${rest.length} more ${rest.length > 1 ? "choices" : "choice"} below` : `See ${rest.length} choices`, () => document.querySelector(rest.length ? ".choices" : ".card .end").scrollIntoView({ block: "end", behavior: "smooth" }), "act more", { hidden: true }),
+    btn(!rest.length ? "More of this card below" : bar.length ? `${rest.length} more ${rest.length > 1 ? "choices" : "choice"} below` : `See ${rest.length} choices`, () => { const at = document.querySelector(rest.length ? ".choices" : ".card .scroll"); rest.length ? at.scrollIntoView({ block: "end", behavior: "smooth" }) : at.scrollTo({ top: at.scrollHeight, behavior: "smooth" }); }, "act more", { hidden: true }),
     bar.some(signs) && h("div", { class: "say" }, noting ? [reply(c, "Sent with whichever you pick"), act("Remove", () => write(c, null))] : act("Add a note", () => write(c, null))),
     bar.map((o) =>
     btn([signs(o) && key(), label(c, o)], () => choose(c, o), "btn wide" + (grants(o) ? " main" : refuses(o) || o.destructive ? " no" : ""), { disabled: busy.has(c.id), "aria-describedby": grants(o) && odd(c).length ? "odd" : null })));

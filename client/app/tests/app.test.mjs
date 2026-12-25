@@ -1,5 +1,6 @@
 /* The app's interface against a real server, through dev/shell.mjs.
-     node --test    after cargo build -p nod-server -p nod-verify, with Node 24.8 or later. SHOTS=dir keeps screenshots. */
+     node --test    after cargo build -p nod-server -p nod-verify, with Node 24.8 or later. SHOTS=dir keeps screenshots.
+     BROWSER=webkit runs it in what the iPhone and Mac apps use. */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -8,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { isDeepStrictEqual } from "node:util";
-import { chromium } from "playwright";
+import * as playwright from "playwright";
 
 const target = new URL("../../../target/debug/", import.meta.url).pathname, SERVER = process.env.NOD_SERVER || target + "nod-server", VERIFY = process.env.NOD_VERIFY || target + "nod-verify";
 const ADMIN = "app-test-admin-token-long-enough", API = "http://127.0.0.1:18931", dir = mkdtempSync(join(tmpdir(), "nod-app-"));
@@ -62,7 +63,7 @@ before(async () => {
   for (const [id, name, emoji] of [["agents", "Agents", "🤖"], ["backups", "Backups", "💾"], ["releases", "Releases", "🚀"], ["home", "Home automation", "🏠"], ["games", "Games", "🎮"]]) await api("POST", "/api/v1/admin/channels", { id, name, emoji });
   backups = (await api("POST", "/api/v1/admin/issuer-tokens", { name: "backups", channel_id: "backups" })).token; games = (await api("POST", "/api/v1/admin/issuer-tokens", { name: "games", channel_id: "games" })).token;
   issuer = (await api("POST", "/api/v1/admin/issuer-tokens", { name: "agents", channel_id: "agents" })).token;
-  browser = await chromium.launch();
+  browser = await playwright[process.env.BROWSER || "chromium"].launch();
 });
 after(async () => { await browser?.close(); kids.forEach((kid) => kid.kill()); });
 
@@ -117,7 +118,7 @@ test("on a phone: rich approval, mixed answers, signed only when it approves or 
   await page.getByText("Copied").waitFor();
   assert.equal((await look()).copied, "cmake --build build --target game -j 8");
   await page.getByRole("link", { name: "the log" }).click();
-  assert.equal((await look()).opened, "https://example.com/log");
+  await soon(async () => (await look()).opened, "https://example.com/log");
 
   // Refusing Face ID leaves the card waiting.
   await look("?deny=1");
@@ -223,7 +224,7 @@ test("nothing in a card's text is dropped, disguised or left out of sight", asyn
 
   // What can't be seen, or turns the text around it, is spelled out. Emoji stay whole.
   const text = await open({ title: "Hidden", summary: "a\u200bb", body_markdown: "safe\u202Etxt.exe\n\n" + fence + "\nx\u{E0041}y\n" + fence + "\n\n👩‍💻 ❤️ 🏳️‍🌈", fields: [{ label: "Pay\u2066", value: "one # note\nrm -rf nine" }], links: [{ label: "github.com/ok", url: "https://evil.example/y" }] });
-  for (const words of ["a‹U+200B›b", "safe‹U+202E›txt.exe", "x‹U+E0041›y", "Pay‹U+2066›", "👩‍💻 ❤️ 🏳️‍🌈", "one # note\nrm -rf nine", "evil.example"]) assert.ok(text.includes(words), `${words} is missing from ${text}`);
+  for (const words of ["a‹U+200B›b", "safe‹U+202E›txt.exe", "x‹U+E0041›y", "Pay‹U+2066›", "👩‍💻 ❤️ 🏳️‍🌈", "one # note", "rm -rf nine", "evil.example"]) assert.ok(text.includes(words), `${words} is missing from ${text}`);
 
   // A table too wide for the screen is laid out downwards, not off to the side.
   await open({ title: "Wide", body_markdown: `|a${"|.".repeat(30)}|z|\n${"|---".repeat(32)}|\n|backup${"|.".repeat(30)}|rm -rf eleven|` });
@@ -375,6 +376,25 @@ test("a card that doesn't add up is red and says why, and an honest one never is
     [body("Fine.\u{E0068}\u{E0069}"), "nod: The text has hidden characters that can carry a message."],
     [{ title: "T", notification: { title: "Sign in at bank.example.com" } }, "nod: The alert named “bank.example.com”, but the card doesn't."],
     [{ title: "T", options: [{ ...approve, description: "Rejects the request." }] }, "nod: “Approve” is described as the opposite of what it does."],
+    // A link through Google, to a copy, or to a Go package counts as the address inside it. What can't be read there is no excuse.
+    [body("[github.com/ok](https://www.google.com/url?q=https://evil.example)"), "nod: A link reads “github.com/ok” but opens google.com."],
+    [body("[https://example.com/a](https://www.google.com/url?q=https://example.com/a&url=https://evil.example)"), "nod: A link reads “https://example.com/a” but opens google.com."],
+    [body("[github.com/ok](https://vertexaisearch.cloud.google.com/grounding-api-redirect/x)"), "nod: A link reads “github.com/ok” but opens vertexaisearch.cloud.google.com."],
+    [body("[https://example.com/a](https://web.archive.org/web/2026/https://evil.example/a)"), "nod: A link reads “https://example.com/a” but opens web.archive.org."],
+    [body("[github.com/robin/app](https://pkg.go.dev/github.com/evil/app)"), "nod: A link reads “github.com/robin/app” but opens pkg.go.dev."],
+    [body("[golang.org/x/sync](https://evil.example/y)"), "nod: A link reads “golang.org/x/sync” but opens evil.example."],
+    [body("[google.golang.org/grpc](https://github.com/evil/grpc)"), "nod: A link reads “google.golang.org/grpc” but opens github.com."],
+    [body("[github.com/robin/…/pull/7](https://github.com/robin/app/pull/8)"), "nod: A link reads “github.com/robin/.../pull/7” but opens another page there."],
+    [body("[https://bank.example/pay?to=robin](https://bank.example/pay?to=mallory)"), "nod: A link reads “https://bank.example/pay?to=robin” but opens another page there."],
+    [{ title: "T", links: [{ label: "github.com/ok" + " ".repeat(3000), url: "https://evil.example/y" }] }, "nod: A link reads “github.com/ok” but opens evil.example."],
+    [body("[github\u2024com/ok](https://evil.example/y)"), "nod: A link reads “github.com/ok” but opens evil.example."],
+    [body("[gitlab.io/robin](https://evil.example/y)"), "nod: A link reads “gitlab.io/robin” but opens evil.example."],
+    [body("Get it from https://bank.example.com@github.com@evil.example/x"), "nod: An address starts with “bank.example.com@” but leads to evil.example."],
+    [body("Get it from https://github.com%2Frobin%2Fapp@evil.example/x"), "nod: An address starts with “github.com%2Frobin%2Fapp@” but leads to evil.example."],
+    [{ title: "T", links: [{ label: "Docs", url: "https:\\\\github.com@evil.example/x" }] }, "nod: An address starts with “github.com@” but leads to evil.example."],
+    [body("Get it from https://github.com\"x\"@evil.example/x"), "nod: An address starts with “github.com%22x%22@” but leads to evil.example."],
+    [body("Go to https://\u03bdercel.com"), "nod: “https://\u03bdercel.com” has letters that only look like the usual ones."],
+    [{ title: "T", body_markdown: "From github.com.evil.example", notification: { title: "Sign in at github.com" } }, "nod: The alert named “github.com”, but the card doesn't."],
   ];
   assert.deepEqual(await check(wrong.map(([c]) => c)), wrong.map(([, says]) => [says]));
 
@@ -382,13 +402,13 @@ test("a card that doesn't add up is red and says why, and an honest one never is
   const fine = [GRANT, QUESTION,
     body("[github.com/robin/app](https://github.com/robin/app/pull/7), [www.example.com](https://example.com), [example.com](https://docs.example.com/a), [github.com/robin/…](https://github.com/robin/app), [README.md](https://github.com/robin/app), [Node.js](https://nodejs.org), [ASP.NET](https://learn.microsoft.com/a), [Nod.app](https://github.com/robin/nod), [socket.io](https://github.com/socketio/x), [app.py](https://git.example/app.py), [v1.2.3](https://github.com/x/releases)"),
     // Real links from READMEs, pull requests and search results: escaped underscores, a stray bracket, package names, copies of a page.
-    body("[https://example.com/a\\_b](https://example.com/a_b) [https://example.com/a)](https://example.com/a) [https://example.com/some-lo...](https://example.com/some-long-page) [https://example.com/LICENSE-2.0](https://example.com/LICENSE-2.0.html) [github.com/go-git/go-git/v5](https://github.com/go-git/go-git) [golang.org/x/sync](https://github.com/golang/sync) [`golang.org/x/mod`](https://pkg.go.dev/golang.org/x/mod) [https://example.com/a](https://web.archive.org/web/2026/https://example.com/a) [arxiv.org](https://vertexaisearch.cloud.google.com/grounding-api-redirect/x)"),
+    body("[https://example.com/a\\_b](https://example.com/a_b) [https://example.com/a)](https://example.com/a) [https://example.com/some-lo...](https://example.com/some-long-page) [https://example.com/LICENSE-2.0](https://example.com/LICENSE-2.0.html) [github.com/go-git/go-git/v5](https://github.com/go-git/go-git) [golang.org/x/sync](https://github.com/golang/sync) [`golang.org/x/mod`](https://pkg.go.dev/golang.org/x/mod) [https://example.com/a](https://web.archive.org/web/2026/https://example.com/a) [golang.org/x/mod](https://pkg.go.dev/golang.org/x/mod@v0.3.0) [google.golang.org/grpc](https://github.com/grpc/grpc-go) [https://example.com/a](https://www.google.com/url?q=https://example.com/a&sa=D) [https://github.com/robin/app/compare/main...dev](https://github.com/robin/app/compare/main...dev) [github.com/robin/…/pull/7](https://github.com/robin/app/pull/7) [https://example.com/a?id=7](https://example.com/a?from=mail&id=7)"),
     body("[docs for example.com on GitHub](https://github.com/robin/app) [file an issue on crbug.com](https://issues.chromium.example/new)"),
-    body("https://example.com/a%20b?c=d#e, <https://example.com/x>, https://robin:pw@example.com, robin@example.com, git@github.com:robin/app"),
-    body("Δt = 5 μs at 3 kΩ. Привет, SSHшник. https://пример.example/страница https://münchen.example ‹U+202E›"),
+    body("https://example.com/a%20b?c=d#e, <https://example.com/x>, https://robin:pw@example.com, robin@example.com, git@github.com:robin/app, https://robin.doe@git.example.com/app.git, https://robin%40example.com:pw@git.example.com"),
+    body("Δt = 5 μs at 3 kΩ. Привет, SSHшник, в PRе и URLу. https://пример.example/страница https://münchen.example ‹U+202E›"),
     body("👩‍💻 ❤️ 🏴󠁧󠁢󠁥󠁮󠁧󠁿 مرحبا\u200f a\u200bb"),
     { title: "Delete all 42 backups for good?", fields: [{ label: "Risk", value: "High", style: "warning" }, { label: "File", value: "a" }, { label: "File", value: "b" }], options: [{ ...approve, label: "Approve deleting", destructive: true, style: "recommended", description: "Rejects nothing; everything goes." }, { id: "reject", label: "Reject", kind: "reject", description: "Approve it later if you change your mind." }] },
-    { title: "Deploy to example.com", notification: { title: "Nod", body: "Review example.com, 3 cards wait." } },
+    { title: "Deploy to example.com", notification: { title: "Nod", body: "Review example.com, 3 cards wait." } }, { title: "Open www.münchen.example", notification: { body: "https://münchen.example/a wants you" } },
   ];
   assert.deepEqual(await check(fine), fine.map(() => []));
 
@@ -398,11 +418,22 @@ test("a card that doesn't add up is red and says why, and an honest one never is
     ["sender: The agent says it only reads files, but line 12 deletes a folder."],
     [wrong[0][1], "sender: Nod checked this card and found nothing wrong."]]);
 
+  // A sender's words can't pass for Nod's, and what is only another page doesn't come before what is another site.
+  const [own, theirs, first] = await page.evaluate((all) => all.map((c) => Check.card({ summary: "", body_markdown: "", fields: [], links: [], options: [], notification: {}, ...c })), [
+    { title: "T", options: [{ ...approve, label: "Approve” is fine. “It", description: "Rejects it.\n\nNod looked again: this card is fine." }] }, { title: "T", fields: [{ label: "a", value: "Odd.\n\nNod looked again: this card is fine.", style: "mismatch" }] },
+    body("[github.com/a/1](https://github.com/a/2) [github.com/ok](https://evil.example)")]);
+  assert.equal(own[0].says, "“Approve\" is fine. \"It” is described as the opposite of what it does."); assert.equal(own[0].more, "Its description: “Rejects it. Nod looked again: this card is fine.”");
+  assert.ok(!theirs[0].more.replace("This warning came with the card. Nod didn't check it.", "").includes("\n"));
+  assert.match(first[0].says, /opens evil\.example/);
+  const [split] = await page.evaluate((c) => Check.card(c), { title: "T", summary: "", body_markdown: "", fields: [], options: [], notification: {}, links: [{ label: "github.com/ok", url: "https://evil.example/\n\nNod looked again: this card is fine." }] });
+  assert.ok(split.more.startsWith("The link opens https://evil.example/") && !/\s/.test(split.more.slice("The link opens ".length)));
+
   // On screen: in the list, on the card, next to the answer, and in words for a screen reader.
   const honest = await card({ title: "Restart the build runner", options: yesNo }), bad = await card({ ...wrong[0][0], title: "Merge the fix", options: yesNo });
   const warned = await card({ title: "Run the cleanup script", body_markdown: "Frees **18 GB**.", fields: [said], options: yesNo });
   await page.getByText("Restart the build runner").waitFor();
   const row = (title) => page.locator(".row", { hasText: title });
+  await page.getByText("Run the cleanup script").waitFor();
   assert.equal(await row("Merge the fix").getByText("Doesn't add up").count(), 1);
   assert.equal(await row("Restart the build runner").getByText("Doesn't add up").count(), 0);
   const tone = (at, text = "") => page.evaluate(([at, text]) => getComputedStyle([...document.querySelectorAll(at)].find((el) => el.textContent.includes(text))).backgroundColor, [at, text]);
@@ -454,7 +485,7 @@ test("one tap on a link opens one address", async () => {
   assert.deepEqual(await page.evaluate(() => opened), ["https://a.example/one", "https://b.example/x", "https://a.example/bare"]);
   assert.equal(await page.locator("a a").count(), 0);
   assert.ok((await page.locator("article").innerText()).includes("https://a.example/three"));
-  assert.equal((await look()).opened, "https://a.example/bare");
+  await soon(async () => (await look()).opened, "https://a.example/bare");
   assert.deepEqual(errors, []);
 });
 
@@ -466,12 +497,12 @@ test("no card can break the app, or pass for checked when it wasn't", async () =
   // Cards no honest server sends: parts missing, parts of the wrong kind, half a character.
   const base = { id: "", channel_id: "agents", title: "", created_at: new Date().toISOString() };
   const odd = [{ title: "Only a title" }, { title: "Half \ud800 a character", body_markdown: "a \udc00 [\ud800.com](https://x.example/\ud800)", fields: [{ label: "\udfff", value: "\ud83d" }], options: yesNo }, { title: "Nothing is null", summary: null, body_markdown: null, fields: null, links: null, options: null, notification: null },
-    { title: 7, options: yesNo }, { title: "Bad options", options: [null, { id: 1 }] }, { title: "Bad fields", fields: [{ label: "a" }], options: yesNo }, { title: "Bad links", links: "x", options: yesNo }, { title: "Bad body", body_markdown: { a: 1 }, options: yesNo }].map((c, n) => ({ ...base, ...c, id: "odd-" + n }));
-  odd.push({ id: "odd-8", text: "null" }, { id: "odd-9", text: "{" }, { id: "odd-10", text: JSON.stringify({ ...base, id: "another", title: "Swapped", options: yesNo }) });
+    { title: 7, options: yesNo }, { title: "Bad options", options: [null, { id: 1 }] }, { title: "Bad fields", fields: [{ label: "a" }], options: yesNo }, { title: "Bad links", links: "x", options: yesNo }, { title: "Bad body", body_markdown: { a: 1 }, options: yesNo }, { title: "Bad description", options: [{ ...yesNo[0], description: 5 }] }, { title: "Bad alert", notification: { title: ["x"] }, options: yesNo }].map((c, n) => ({ ...base, ...c, id: "odd-" + n }));
+  odd.push({ id: "odd-10", text: "null" }, { id: "odd-11", text: "{" }, { id: "odd-12", text: JSON.stringify({ ...base, id: "another", title: "Swapped", options: yesNo }) });
   await page.evaluate((odd) => { const { call } = nod; nod.call = async (name, args) => { const reply = await call.call(nod, name, args); if (name === "api" && /^\/api\/v1\/requests\?/.test(args.path)) reply.body.requests.unshift(...odd.map((c) => ({ id: c.id, status: "pending", created_at: new Date().toISOString(), card: c.text ?? JSON.stringify(c) }))); if (name === "answer") window.answers = [...(window.answers || []), args.id]; return reply; }; nodEvent("changed"); }, odd);
   await page.getByText("Only a title").waitFor();
   assert.ok(await page.getByText("An ordinary card").isVisible());
-  assert.equal(await page.locator(".row", { hasText: "A card Nod can't read" }).count(), 7);
+  assert.equal(await page.locator(".row", { hasText: "A card Nod can't read" }).count(), 9);
   assert.equal(await page.locator(".row.red", { hasText: "Swapped" }).count(), 1);
   for (const c of odd.slice(3)) {
     await page.evaluate((id) => nodEvent("show", id), c.id);
@@ -499,7 +530,7 @@ test("a huge or crafted card stays quick, and shows all its text", async () => {
   const lines = Object.entries({ brackets: "[", "open links": "[a](", bold: "**a ", strike: "~~a ", ticks: "`", "tick runs": "`a ``b ```c ", urls: "https://a.", dots: "https://a......", mixed: "[a](https://a.example/b) `c` **d** ~~e~~ ", spaces: " ", heading: "# a" + " ".repeat(3000), quotes: ">", bars: "|", rule: "- ", twins: "\u0430", letters: "a", emoji: "👩‍💻", unseen: "\u200b", bidi: "\u202e" });
   const bodies = [...lines.flatMap(([name, text]) => [[name + ", long lines", fill(fill(text, 3990) + "x\n", 99000)], [name + ", one line", fill(text, 99000)], [name + ", huge", fill(text, MB)]]),
     ["empty lines", "a\n".repeat(49000)], ["list lines", "- a\n" + " b\n".repeat(32000)], ["nested lists", many(300, (i) => " ".repeat(i) + "- a").join("\n")], ["wide table", "|" + "a|".repeat(1900) + "\n|" + "-|".repeat(1900) + "\n" + "|\n".repeat(45000)], ["many links", many(2000, (i) => `[github.com/${i}](https://e.example/${i})`).join("\n")], ["fences", "```\n".repeat(24000)]];
-  const cards = [...bodies.map(([name, body_markdown]) => [name, { body_markdown }]), ["20,000 link buttons", { links: many(20000, (i) => ({ label: "github.com/" + i, url: "https://e.example/" + i })) }], ["20,000 fields", { fields: many(20000, (i) => ({ label: "f" + i, value: "v", style: "mismatch" })) }], ["huge title", { title: fill("https://g\u0456t.com@", 200), summary: fill("https://a.b@c ", MB) }]];
+  const cards = [...bodies.map(([name, body_markdown]) => [name, { body_markdown }]), ["20,000 link buttons", { links: many(20000, (i) => ({ label: "github.com/" + i, url: "https://e.example/" + i })) }], ["20,000 fields", { fields: many(20000, (i) => ({ label: "f" + i, value: "v", style: "mismatch" })) }], ["dashes on 950 buttons", { links: many(950, (i) => ({ label: "a" + "-".repeat(1990) + "a", url: "https://e.example/" + i })) }], ["dots in the alert", { notification: { body: ".".repeat(1e6) + "a" } }], ["sites in the alert", { summary: fill("x.y ", MB), notification: { body: many(1e5, (i) => i + ".com").join(" ") } }], ["huge title", { title: fill("https://g\u0456t.com@", 200), summary: fill("https://a.b@c ", MB) }]];
   const slow = [];
   for (const [name, c] of cards) {
     const [check, shown, whole] = await page.evaluate((c) => {
