@@ -13,6 +13,7 @@ const ICON = {
   down: icon('<path d="M7 10l5 5 5-5"/>'),
   back: icon('<path d="M15 5l-7 7 7 7"/>'),
   tick: icon('<path d="M5 12.500l4.500 4.500L19 7.500"/>'),
+  odd: icon('<path d="M12 4l9 16H3zM12 10v4.500M12 17.300v.1"/>'),
   face: icon('<path d="M4 8V6a2 2 0 012-2h2M16 4h2a2 2 0 012 2v2M20 16v2a2 2 0 01-2 2h-2M8 20H6a2 2 0 01-2-2v-2M9 9v1.500M15 9v1.500M12 9v4h-1M9 15.500c1.800 1.500 4.200 1.500 6 0"/>'),
   touch: icon('<path d="M6 10a6 6 0 0112 0v3M9 10.500a3 3 0 016 0V14c0 2-.4 3.500-1 5M12 10.500V14c0 2.500-.6 4.500-1.600 6M6 13.500c0 1.800-.3 3-.9 4.200M18 16.500c0 .8-.1 1.500-.3 2.200"/>'),
 };
@@ -28,6 +29,7 @@ let link = null, trouble = "", offline = false, offlineTimer = null;
 const draft = {};                                      // card id -> { option, text }: a half-written answer, or with no option a note for any of them
 const busy = new Set(), pictures = new Set();
 let unread = null;                                     // a card opened from its alert before it was loaded
+let whys = null;                                       // the card whose warning is unfolded
 let armed = null;                                      // a destructive answer waiting for its second tap
 
 /* ---------- words ---------- */
@@ -79,6 +81,15 @@ function outcome(c) {
   return refuses({ kind: d.option_kind }) ? ["Rejected", "bad"] : [d.option_label, ""];
 }
 const next = () => { const s = shown(); return s.find((c) => asks(c) && c.id !== open) || s.find((c) => alerts(c) && c.id !== open); };
+
+/* What doesn't add up on a card. The text never changes, so once is enough. */
+const checked = new Map();
+function odd(c) {
+  if (c.broken) return [];
+  const text = c.card || JSON.stringify(c);
+  if (!checked.has(text)) checked.set(text, Check.card(c));
+  return checked.get(text);
+}
 
 /* ---------- talking to the shell ---------- */
 async function api(method, path, body) {
@@ -164,6 +175,7 @@ const act = (label, onclick) => btn(label, onclick, "act");
 const iconBtn = (name, label, onclick) => btn(ICON[name](), onclick, "ic", { "aria-label": label });
 const key = () => (shell.platform === "ios" ? ICON.face : ICON.touch)();
 const section = (title, side) => h("div", { class: "sec" }, h("h2", {}, title), side);
+const flag = (c) => odd(c).length > 0 && h("span", { class: "flag" }, ICON.odd(), "Doesn't add up");
 const facts = (c, named) => h("span", { class: "meta" }, named ? [emoji(c.channel_id, true), `${channelName(c.channel_id)} · ${when(c.created_at)}`] : when(c.created_at), waiting(c) && c.expires_at && h("span", { class: "due" }, left(c.expires_at)));
 /* An alert asks for nothing, so opening it is enough: it clears here and on every other device. */
 function show(id) {
@@ -188,7 +200,7 @@ function railPane() {
 }
 function listPane() {
   const all = shown(), a = all.filter(asks), b = all.filter(alerts), done = all.filter((c) => !waiting(c));
-  const mark = (c) => (wide() && page === "card" && open === c.id ? "true" : null);
+  const tint = (c) => (odd(c).length ? " red" : ""), mark = (c) => (wide() && page === "card" && open === c.id ? "true" : null);
   return h("section", { class: "pane list" },
     h("header", {}, rail() ? h("h1", {}, only ? channelName(only) : "All cards")
       : h("h1", {}, btn([only && emoji(only, true), h("span", {}, only ? channelName(only) : "All cards"), ICON.down()], () => { picking = !picking; draw(); }, "title", { "aria-expanded": String(picking), "aria-label": `${only ? channelName(only) : "All cards"}, choose a channel` })), iconBtn("search", "Search", () => { find === null ? search("") : (find = null, found = []); draw(); document.querySelector("[data-key=find]")?.focus(); }), !rail() && iconBtn("settings", "Settings", openSettings)),
@@ -197,9 +209,9 @@ function listPane() {
       offline && h("p", { class: "note" }, data.at ? `Offline. Last updated ${clock(data.at)}.` : "Can't reach the server."),
       shell.alerts === "off" && h("p", { class: "note" }, "Alerts are off for Nod. ", act("Turn on", () => nod.call("alerts"))),
       find !== null && h("div", { class: "say" }, h("input", { type: "search", placeholder: "Search all cards", "aria-label": "Search all cards", value: find, "data-key": "find", oninput: (e) => search(e.target.value) }), act("Done", () => { find = null; found = []; draw(); })),
-      a.length > 0 && [section("Needs an answer"), a.map((c) => btn([emoji(c.channel_id), h("span", { class: "open" }, h("b", {}, c.title), facts(c))], () => show(c.id), "row ask", { "aria-current": mark(c) }))],
-      b.length > 0 && [section("Alerts", b.length > 1 && act("Clear all", () => b.forEach((c) => answer(c, { id: "dismiss" })))), b.map((c) => h("div", { class: "row alert", "aria-current": mark(c) },
-        btn([emoji(c.channel_id), h("span", { class: "open" }, h("b", {}, c.title), facts(c))], () => show(c.id), "open lead"), btn(ICON.tick(), () => answer(c, { id: "dismiss" }), "tick", { "aria-label": `Clear ${c.title}`, disabled: busy.has(c.id) })))],
+      a.length > 0 && [section("Needs an answer"), a.map((c) => btn([emoji(c.channel_id), h("span", { class: "open" }, h("b", {}, c.title), flag(c), facts(c))], () => show(c.id), "row ask" + tint(c), { "aria-current": mark(c) }))],
+      b.length > 0 && [section("Alerts", b.length > 1 && act("Clear all", () => b.forEach((c) => answer(c, { id: "dismiss" })))), b.map((c) => h("div", { class: "row alert" + tint(c), "aria-current": mark(c) },
+        btn([emoji(c.channel_id), h("span", { class: "open" }, h("b", {}, c.title), flag(c), facts(c))], () => show(c.id), "open lead"), btn(ICON.tick(), () => answer(c, { id: "dismiss" }), "tick", { "aria-label": `Clear ${c.title}`, disabled: busy.has(c.id) })))],
       !a.length && !b.length && h("p", { class: "empty" }, find ? (done.length ? "" : "No cards match.") : data.at ? "Nothing needs you." : "Loading…"),
       (done.length > 0 || !find && paged().next) && [find ? section("Handled") : h("div", { class: "sec" }, h("h2", {}, btn(["Handled", ICON.down()], () => { past = !past; draw(); }, "fold", { "aria-expanded": String(past) }))), (past || find) && done.map((c) => { const [word, tint] = outcome(c); return btn([emoji(c.channel_id), h("b", {}, c.title), h("span", { class: "out " + tint }, word)], () => show(c.id), "row done", { "aria-current": mark(c) }); }), past && !find && paged().next && btn("Show older", more, "act older", { "data-key": "older" })]));
 }
@@ -220,13 +232,23 @@ const ui = {
   },
 };
 
+/* Stays in view above the card, as the answer does below it. It is outside the sender's text, and says whose finding it is. */
+function warning(c) {
+  const all = odd(c), who = (f) => (f.by === "nod" ? "Nod found something that doesn't add up" : "The sender says something doesn't add up"), unfolded = whys === c.id;
+  if (!all.length) return null;
+  return h("section", { class: "odd", "aria-label": "Warning" },
+    btn([ICON.odd(), h("span", { id: "odd" }, h("b", {}, who(all[0])), " ", h("span", {}, all[0].says)), ICON.down()], () => { whys = unfolded ? null : c.id; draw(); }, "why", { "aria-expanded": String(unfolded) }),
+    unfolded && all.map((f, n) => h("div", { class: "more-why" }, n > 0 && [h("b", {}, who(f)), h("p", {}, f.says)], h("p", {}, f.more))),
+    !unfolded && all.length > 1 && h("p", { class: "more-why" }, `And ${all.length - 1} more.`));
+}
 function cardPane() {
   const c = cards().find((x) => x.id === open);
   const back = !wide() && iconBtn("back", "Back", () => { page = "list"; draw(); });
   if (!c) return h("section", { class: "pane card" }, h("header", {}, back), h("p", { class: "empty" }, open ? "This card is no longer here." : ""));
   const repeats = !c.body_markdown || c.body_markdown.split("\n")[0].trim().startsWith(c.summary);
-  return h("section", { class: "pane card" },
+  return h("section", { class: "pane card" + (odd(c).length ? " red" : "") },
     h("header", {}, back, facts(c, true)),
+    warning(c),
     h("div", { class: "scroll", "data-scroll": c.id }, h("article", {},
       h("h1", {}, c.title),
       c.broken && h("p", { class: "note bad" }, "This card doesn't match what the server says it is, so Nod won't answer it."),
@@ -269,7 +291,7 @@ function rows(c) {
     return h("div", { class: "choice" + (refuses(o) || o.destructive ? " no" : "") },
       btn([h("span", {}, h("b", {}, label(c, o)), o.style === "recommended" && h("i", {}, "Recommended"), o.description && h("small", {}, o.description)), signs(o) && key()],
         () => { if (!o.requires_text) return choose(c, o); write(c, o.id); },
-        "pick", { disabled: busy.has(c.id), "aria-expanded": o.requires_text ? String(!!writing) : null }),
+        "pick", { disabled: busy.has(c.id), "aria-describedby": grants(o) && odd(c).length ? "odd" : null, "aria-expanded": o.requires_text ? String(!!writing) : null }),
       writing && h("div", { class: "say" }, reply(c, o.text_placeholder || "Type your answer", (box) => (box.nextSibling.disabled = !d.text.trim())),
         btn("Send", () => choose(c, o), "act", { disabled: !d.text.trim() || busy.has(c.id) })));
   }));
@@ -288,7 +310,7 @@ function footer(c) {
     btn(!rest.length ? "More of this card below" : bar.length ? `${rest.length} more ${rest.length > 1 ? "choices" : "choice"} below` : `See ${rest.length} choices`, () => document.querySelector(rest.length ? ".choices" : ".card .end").scrollIntoView({ block: "end", behavior: "smooth" }), "act more", { hidden: true }),
     bar.some(signs) && h("div", { class: "say" }, noting ? [reply(c, "Sent with whichever you pick"), act("Remove", () => write(c, null))] : act("Add a note", () => write(c, null))),
     bar.map((o) =>
-    btn([signs(o) && key(), label(c, o)], () => choose(c, o), "btn wide" + (grants(o) ? " main" : refuses(o) || o.destructive ? " no" : ""), { disabled: busy.has(c.id) })));
+    btn([signs(o) && key(), label(c, o)], () => choose(c, o), "btn wide" + (grants(o) ? " main" : refuses(o) || o.destructive ? " no" : ""), { disabled: busy.has(c.id), "aria-describedby": grants(o) && odd(c).length ? "odd" : null })));
 }
 
 function openSettings() {

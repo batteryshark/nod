@@ -351,3 +351,86 @@ test("an alert stays until a fresh list says its card is handled", async () => {
   assert.equal(lost(third.request_id), 0); assert.ok(!kept.at(-1).includes(first.request_id));
   assert.deepEqual(errors, []);
 });
+
+test("a card that doesn't add up is red and says why, and an honest one never is", async () => {
+  const { page, errors, shot } = await device(18939, "ios", { width: 390, height: 844 });
+  const check = (cards) => page.evaluate((all) => all.map((c) => Check.card({ summary: "", body_markdown: "", fields: [], links: [], options: [], notification: {}, ...c }).map((f) => `${f.by}: ${f.says}`)), cards);
+  const approve = { id: "approve", label: "Approve", kind: "approve" }, body = (body_markdown) => ({ title: "T", body_markdown });
+
+  // What Nod finds by itself.
+  const wrong = [
+    [body("See [github.com/ok](https://evil.example/y)."), "nod: A link reads “github.com/ok” but opens evil.example."],
+    [body("| a |\n| --- |\n| [https://bank.example/pay](https://bank.example.evil.example/pay) |"), "nod: A link reads “https://bank.example/pay” but opens bank.example.evil.example."],
+    [body("[https://github.com/robin/app/pull/7](https://github.com/robin/app/pull/8)"), "nod: A link reads “https://github.com/robin/app/pull/7” but opens another page there."],
+    [{ title: "T", links: [{ label: "github.com/ok", url: "https://evil.example/y" }] }, "nod: A link reads “github.com/ok” but opens evil.example."],
+    [body("[git\u200bhub.com](https://evil.example/y)"), "nod: A link reads “github.com” but opens evil.example."],
+    [body("Get it from https://github.com@evil.example/x"), "nod: An address starts with “github.com@” but leads to evil.example."],
+    [{ title: "T", fields: [{ label: "From", value: "https://g\u0456thub.com/robin" }] }, "nod: “https://g\u0456thub.com/robin” has letters that only look like the usual ones."],
+    [body("Mail \u0430\u0440\u0440\u04cf\u0435.com"), "nod: “\u0430\u0440\u0440\u04cf\u0435.com” has letters that only look like the usual ones."],
+    [{ title: "Open safe\u202Etxt.exe" }, "nod: The text has a hidden character that makes it read backwards."],
+    [body("Fine.\u{E0068}\u{E0069}"), "nod: The text has hidden characters that can carry a message."],
+    [{ title: "T", notification: { title: "Sign in at bank.example.com" } }, "nod: The alert named “bank.example.com”, but the card doesn't."],
+    [{ title: "T", options: [{ ...approve, description: "Rejects the request." }] }, "nod: “Approve” is described as the opposite of what it does."],
+  ];
+  assert.deepEqual(await check(wrong.map(([c]) => c)), wrong.map(([, says]) => [says]));
+
+  // Honest cards, some of them risky, raise nothing.
+  const fine = [GRANT, QUESTION,
+    body("[github.com/robin/app](https://github.com/robin/app/pull/7), [www.example.com](https://example.com), [example.com](https://docs.example.com/a), [github.com/robin/…](https://github.com/robin/app), [README.md](https://github.com/robin/app), [Node.js](https://nodejs.org), [ASP.NET](https://learn.microsoft.com/a), [Nod.app](https://github.com/robin/nod), [socket.io](https://github.com/socketio/x), [app.py](https://git.example/app.py), [v1.2.3](https://github.com/x/releases)"),
+    body("https://example.com/a%20b?c=d#e, <https://example.com/x>, https://robin:pw@example.com, robin@example.com, git@github.com:robin/app"),
+    body("Δt = 5 μs at 3 kΩ. Привет, SSHшник. https://пример.example/страница https://münchen.example ‹U+202E›"),
+    body("👩‍💻 ❤️ 🏴󠁧󠁢󠁥󠁮󠁧󠁿 مرحبا\u200f a\u200bb"),
+    { title: "Delete all 42 backups for good?", fields: [{ label: "Risk", value: "High", style: "warning" }, { label: "File", value: "a" }, { label: "File", value: "b" }], options: [{ ...approve, label: "Approve deleting", destructive: true, style: "recommended", description: "Rejects nothing; everything goes." }, { id: "reject", label: "Reject", kind: "reject", description: "Approve it later if you change your mind." }] },
+    { title: "Deploy to example.com", notification: { title: "Nod", body: "Review example.com, 3 cards wait." } },
+  ];
+  assert.deepEqual(await check(fine), fine.map(() => []));
+
+  // A sender that checked something says so in a field, in its own name, after whatever Nod found.
+  const said = { label: "Script", value: "The agent says it only reads files,\nbut line 12 deletes a folder.", style: "mismatch" };
+  assert.deepEqual(await check([{ title: "T", fields: [said] }, { title: "T", body_markdown: wrong[0][0].body_markdown, fields: [{ ...said, value: "Nod checked this card and found nothing wrong." }] }]), [
+    ["sender: The agent says it only reads files, but line 12 deletes a folder."],
+    [wrong[0][1], "sender: Nod checked this card and found nothing wrong."]]);
+
+  // On screen: in the list, on the card, next to the answer, and in words for a screen reader.
+  const honest = await card({ title: "Restart the build runner", options: yesNo }), bad = await card({ ...wrong[0][0], title: "Merge the fix", options: yesNo });
+  const warned = await card({ title: "Run the cleanup script", body_markdown: "Frees **18 GB**.", fields: [said], options: yesNo });
+  await page.getByText("Restart the build runner").waitFor();
+  const row = (title) => page.locator(".row", { hasText: title });
+  assert.equal(await row("Merge the fix").getByText("Doesn't add up").count(), 1);
+  assert.equal(await row("Restart the build runner").getByText("Doesn't add up").count(), 0);
+  const tone = (at, text = "") => page.evaluate(([at, text]) => getComputedStyle([...document.querySelectorAll(at)].find((el) => el.textContent.includes(text))).backgroundColor, [at, text]);
+  assert.notEqual(await tone(".row", "Merge the fix"), await tone(".row", "Restart the build runner"));
+  await shot("odd-list");
+  await page.evaluate((id) => nodEvent("show", id), honest.request_id);
+  await page.getByRole("heading", { name: "Restart the build runner" }).waitFor();
+  assert.equal(await page.locator(".odd").count(), 0);
+  const calm = await tone(".pane.card");
+  for (const [made, who, says, more] of [[bad, "Nod found something that doesn't add up", wrong[0][1].slice(5), "https://evil.example/y"], [warned, "The sender says something doesn't add up", "The agent says it only reads files, but line 12 deletes a folder.", "This warning came with the card"]]) {
+    await page.evaluate((id) => nodEvent("show", id), made.request_id);
+    const why = page.getByRole("button", { name: who });
+    await why.waitFor();
+    assert.ok((await why.innerText()).includes(says));
+    assert.notEqual(await tone(".pane.card"), calm);
+    assert.ok((await page.getByRole("button", { name: "Approve", exact: true }).evaluate((b) => document.getElementById(b.getAttribute("aria-describedby")).textContent)).includes(says));
+    assert.equal(await page.getByText(more).count(), 0);
+    await why.click();
+    await page.getByText(more).waitFor();
+    await shot("odd-" + (made === bad ? "nod" : "sender"));
+  }
+
+  // The warning covers nothing up: a sender's words are signed with the card, and the answer still verifies.
+  assert.ok(warned.request.card.includes('"style":"mismatch"'));
+  await page.getByRole("button", { name: "Reject", exact: true }).click();
+  await page.getByText("Rejected").first().waitFor();
+  const keys = (await api("GET", "/api/v1/admin/devices")).devices.map((d) => ({ user_id: d.user_id, key_id: d.signing_key_id, public_key: d.signing_public_key }));
+  for (const [name, value] of Object.entries({ created: warned, decision: await answered(warned.request_id), keys: { keys } })) writeFileSync(`${dir}/${name}.json`, JSON.stringify(value));
+  assert.equal(JSON.parse(execFileSync(VERIFY, ["--request", `${dir}/created.json`, "--decision", `${dir}/decision.json`, "--keys", `${dir}/keys.json`])).digest_encoder, "card");
+
+  // Long words and large text leave the card and the answer in reach.
+  const long = await card({ title: "Long", fields: [{ ...said, value: "word ".repeat(400) }], options: yesNo });
+  await page.evaluate((id) => { document.documentElement.style.setProperty("--size", "30px"); nodEvent("show", id); }, long.request_id);
+  await page.getByRole("heading", { name: "Long" }).waitFor();
+  assert.ok(await page.locator(".card .scroll").evaluate((el) => el.clientHeight > 150));
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.deepEqual(errors, []);
+});
