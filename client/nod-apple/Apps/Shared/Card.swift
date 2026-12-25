@@ -57,6 +57,23 @@ extension Data {
   }
 }
 
+/// Characters nobody can see, or that turn the text around them, are spelled out as on the card itself (`plain` in
+/// markdown.js). Those that are part of an emoji stay. A cut shows as "…".
+func plain(_ text: String, _ limit: Int) -> String {
+  let all = Array(text.unicodeScalars), kinds: [Unicode.GeneralCategory] = [.control, .format, .lineSeparator, .paragraphSeparator]
+  let emoji = { (i: Int) -> Bool in all.indices.contains(i) && all[i].value > 0x7f && all[i].properties.isEmoji }
+  let selects = { (i: Int) -> Bool in i >= 0 && (all[i] == "\u{FE0E}" || all[i] == "\u{FE0F}") }
+  var shown = ""
+  for (i, c) in all.enumerated() {
+    let unseen = kinds.contains(c.properties.generalCategory) || c.properties.isDefaultIgnorableCodePoint || c == "\u{2800}"
+    let joins = c == "\u{200D}" && emoji(i + 1) && (emoji(i - 1) || (selects(i - 1) && emoji(i - 2)))
+    let keycap = i > 0 && i + 1 < all.count && all[i + 1] == "\u{20E3}" && "0123456789#*".unicodeScalars.contains(all[i - 1])
+    let fine = !unseen || c == "\t" || c == "\n" || c == "\r" || joins || (selects(i) && (emoji(i - 1) || keycap))
+    shown += fine ? String(c) : "‹U+" + String(format: "%04X", c.value) + "›"
+  }
+  return shown.count > limit ? shown.prefix(limit - 1) + "…" : shown
+}
+
 /// "nod.example.net" and "https://nod.example.net/" are the same server.
 func serverAddress(_ typed: String) -> String? {
   var text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
