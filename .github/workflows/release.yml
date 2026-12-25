@@ -1,7 +1,8 @@
 name: Release
 
-# Merging a new version into main releases it: when no tag has the version in Cargo.toml, this builds everything, and the
-# last job publishes the release, which makes the tag. scripts/prepare-release makes that change.
+# Merging a new version into main releases it: when no tag has the version in Cargo.toml, this builds everything. Once the
+# server is built for every system, it publishes the release, which makes the tag. The Mac app joins the release when GitHub
+# has had a Mac free to build it. scripts/prepare-release makes that change.
 #
 # Run by hand it is a trial: it signs and notarizes the Mac app, and sends the iPhone app to TestFlight, without a release.
 # Once a month it renews the iPhone app if the newest release is old, because a TestFlight build stops after 90 days.
@@ -14,6 +15,11 @@ on:
   schedule:
     - cron: "17 9 3 * *"
   workflow_dispatch:
+    inputs:
+      intel:
+        description: Build the apps on an Intel Mac, as a second try does
+        type: boolean
+        default: false
 
 concurrency:
   group: release
@@ -23,6 +29,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+
+# The apps ask for an Apple silicon Mac first. GitHub is often out of those, so the second try asks for an Intel one, which has
+# Xcode 26. Apple takes iPhone apps from Xcode 26 until April 2027: by then the iphone job must stay on xcode-27.
 
 jobs:
   plan:
@@ -72,8 +81,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: aarch64-apple-darwin x86_64-apple-darwin  # one job: GitHub is often out of Macs
-            runner: macos-latest
+          - target: aarch64-apple-darwin x86_64-apple-darwin
+            runner: ubuntu-24.04  # GitHub is often out of Macs
           - target: x86_64-unknown-linux-gnu
             runner: ubuntu-24.04  # a newer glibc would not run on Debian 13
           - target: aarch64-unknown-linux-gnu
@@ -90,9 +99,10 @@ jobs:
       - name: Build
         shell: bash
         run: |
-          for target in ${{ matrix.target }}; do
-            cargo build --release --locked --target "$target" -p nod-server -p nod-verify
-          done
+          case "${{ matrix.target }}" in
+            *apple*) scripts/build-mac-server ;;
+            *) cargo build --release --locked --target "${{ matrix.target }}" -p nod-server -p nod-verify ;;
+          esac
       - name: Package
         shell: bash
         run: |
@@ -118,7 +128,7 @@ jobs:
     name: Mac app
     needs: plan
     if: needs.plan.outputs.mac == 'true'
-    runs-on: xcode-27
+    runs-on: ${{ (inputs.intel || github.run_attempt == 2) && 'macos-26-intel' || 'xcode-27' }}
     timeout-minutes: 90
     environment: release
     env:
@@ -164,7 +174,7 @@ jobs:
     name: iPhone app (TestFlight)
     needs: plan
     if: needs.plan.outputs.iphone == 'true'
-    runs-on: xcode-27
+    runs-on: ${{ (inputs.intel || github.run_attempt == 2) && 'macos-26-intel' || 'xcode-27' }}
     timeout-minutes: 90
     environment: release
     steps:
@@ -184,7 +194,7 @@ jobs:
 
   docker:
     name: server image (ghcr.io)
-    needs: [plan, server, mac]
+    needs: [plan, server]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -213,7 +223,7 @@ jobs:
           cache-to: type=gha,mode=max
 
   release:
-    needs: [plan, server, mac, docker]
+    needs: [plan, server, docker]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -221,6 +231,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v5
         with:
+          pattern: server-*
           path: dist
           merge-multiple: true
       - env:
@@ -229,3 +240,19 @@ jobs:
         run: |
           (cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS)
           gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "Nod $TAG" --notes-file "docs/release-notes/$TAG.md" --latest
+
+  # The app only offers itself as an update once this file is there. It isn't in SHA256SUMS: Apple's notarization covers it.
+  add-mac-app:
+    name: Mac app into the release
+    needs: [plan, mac, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: mac
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ needs.plan.outputs.tag }}" dist/*.dmg --clobber -R "$GITHUB_REPOSITORY"
