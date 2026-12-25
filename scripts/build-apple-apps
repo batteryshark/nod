@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Build Nod for iPhone and Mac on Linux: client/nod-apple/build/linux/Nod-<version>.ipa and Nod-<version>.dmg.
+#
+#   scripts/build-apple-apps [iphone|mac]    both by default
+#
+# They come out signed by nobody, so Apple's devices refuse them; scripts/send-apple-apps signs them and sends them to Apple.
+#
+# xtool reads the same Nod.xcodeproj that Xcode does, and builds it with Apple's open-source compiler. It needs the folder
+# ~/.local/share/apple-sdk (or $APPLE_SDK) with two things in it: `tools`, which scripts/apple-tools/install makes, and
+# `Xcode.app`, the parts of Xcode with Apple's SDKs. Keep that folder private: never in a repository, an image or an upload.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ "${1:-}" =~ ^(iphone|mac)?$ && $# -le 1 ]] || { sed -n '2,5s/^# \?//p' "$0"; exit 2; }
+if [[ -z "${APPLE_BUILD_INSIDE:-}" ]]; then exec scripts/apple-tools/run env APPLE_BUILD_INSIDE=1 "$0" "$@"; fi
+
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+build="${NOD_BUILD_NUMBER:-$(date -u +%Y%m%d%H%M)}"
+out="$PWD/client/nod-apple/build/linux"
+tools="$APPLE_SDK/tools"
+export XTL_XCODE_APP="$APPLE_SDK/Xcode.app" PATH="$tools/swift/usr/bin:$tools/bin:$PATH"
+for platform in iPhoneOS MacOSX; do
+  [[ "${1:-}" = "$([[ $platform = MacOSX ]] && echo iphone || echo mac)" || -d "$XTL_XCODE_APP/Contents/Developer/Platforms/$platform.platform" ]] ||
+    { echo "error: $XTL_XCODE_APP has no $platform SDK; client/nod-apple/docs/APPLE.md says how to get it" >&2; exit 1; }
+done
+# Two builds of the same commit come out the same, byte for byte. That takes a fixed folder, because its path ends up in the ID
+# that the linker gives a program, and no random order in Swift, because Info.plist is written in that order.
+work=/tmp/nod-apple-build
+export SWIFT_DETERMINISTIC_HASHING=1
+mkdir "$work"
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$out"
+
+compile() { # name scheme triple
+  local copy="$work/$1"
+  mkdir -p "$copy/home"
+  tar -c --exclude=client/nod-apple/build client | tar -x -C "$copy"
+  # What xcodebuild takes as arguments. The hardened runtime is part of the signature, and that comes later.
+  sed -i -E "s/(MARKETING_VERSION = )[^;]*;/\1$version;/; s/(CURRENT_PROJECT_VERSION = )[^;]*;/\1$build;/
+    s/(ENABLE_HARDENED_RUNTIME = )YES;/\1NO;/
+    s|ASSETCATALOG_COMPILER_APPICON_NAME = .*|&\nASSETCATALOG_EXEC = $tools/bin/icon-compiler;|" "$copy"/client/nod-apple/Nod.xcodeproj/project.pbxproj
+  if ! (cd "$copy/client/nod-apple"
+      # xtool unpacks things in the home folder, where two builds would trip over each other. Swift looks at the second name.
+      export HOME="$copy/home" CFFIXED_USER_HOME="$copy/home" XDG_CACHE_HOME="$copy/home/.cache"
+      exec "$tools/xtool/AppRun" dev build -c release --scheme "$2" --triple "$3") > "$copy/log" 2>&1; then
+    tr '\r' '\n' < "$copy/log" >&2
+    echo "error: $1 did not build" >&2
+    return 1
+  fi
+}
+app() { echo "$work/$1/client/nod-apple/xtool/Nod.app"; }
+
+jobs=()
+if [[ "${1:-iphone}" = iphone ]]; then compile iphone NodIOS arm64-apple-ios & jobs+=($!); fi
+if [[ "${1:-mac}" = mac ]]; then
+  compile mac NodMac arm64-apple-macosx & jobs+=($!)
+  compile intel NodMac x86_64-apple-macosx & jobs+=($!)
+fi
+echo "Building Nod $version ($build)"
+for job in "${jobs[@]}"; do wait "$job"; done
+
+if [[ "${1:-iphone}" = iphone ]]; then
+  rm -rf "$out/iphone" && mkdir "$out/iphone" && mv "$(app iphone)" "$out/iphone/"
+  scripts/send-apple-apps pack iphone
+fi
+if [[ "${1:-mac}" = mac ]]; then
+  "$tools"/xtool/usr/bin/xtool_XToolSupport.bundle/darwin-toolchain/bin/lipo -create "$(app mac)/Contents/MacOS/Nod" "$(app intel)/Contents/MacOS/Nod" \
+    -output "$work/both"
+  mv "$work/both" "$(app mac)/Contents/MacOS/Nod"
+  rm -rf "$out/mac" && mkdir "$out/mac" && mv "$(app mac)" "$out/mac/"
+  scripts/send-apple-apps pack mac
+fi

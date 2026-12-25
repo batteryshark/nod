@@ -1,0 +1,15 @@
+diff --git a/src/catalog.rs b/src/catalog.rs
+index e36ca75..e955691 100644
+--- a/src/catalog.rs
++++ b/src/catalog.rs
+@@ -696,6 +696,10 @@ impl AssetCatalog {
+             {
+                 continue;
+             }
++            // A catalog can hold the iPhone's icons as well.
++            if self.platform == "macosx" && !matches!(idiom, "universal" | "mac") {
++                continue;
++            }
+             // A universal (single-size) iOS icon is stored once per target device.
+             let idioms: Vec<String> = if idiom == "universal" && car::is_idiom_platform(&self.platform) {
+                 if self.target_devices.is_empty() {

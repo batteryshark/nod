@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Make ~/.local/share/apple-sdk/tools (or $APPLE_SDK/tools), the programs that build-apple-apps needs. Needs Docker.
+set -euo pipefail
+cd "$(dirname "$0")"
+apple="${APPLE_SDK:-$HOME/.local/share/apple-sdk}"
+docker build -t apple-tools .
+mkdir -p "$apple"
+rm -rf "$apple/tools.new"
+box="$(docker create apple-tools)"
+trap 'docker rm "$box" > /dev/null' EXIT
+docker cp -q "$box:/tools" "$apple/tools.new"
+rm -rf "$apple/tools"
+mv "$apple/tools.new" "$apple/tools"
+echo "Ready: $apple/tools"
