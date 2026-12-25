@@ -18,7 +18,13 @@ async fn invalid_options_never_leave_partial_requests() {
     for invalid in [
         json!({"id":"bad option", "label":"Reject", "kind":"reject"}),
         json!({"id":"reject", "label":"", "kind":"reject"}),
-        json!({"id":"approve", "label":"Duplicate", "kind":"reject"}),
+        json!({"id":"approve", "label":"Reject", "kind":"reject"}),
+        json!({"id":"swapped", "label":"Reject", "kind":"approve"}),
+        json!({"id":"swapped", "label":"Approve", "kind":"reject"}),
+        json!({"id":"both", "label":"Approve or reject", "kind":"approve"}),
+        json!({"id":"vague", "label":"Ship it", "kind":"approve"}),
+        json!({"id":"vague", "label":"Hold", "kind":"reject_with_text"}),
+        json!({"id":"posing", "label":"Don't approve", "kind":"custom"}),
     ] {
         let mut body = approval("Must roll back");
         body["options"].as_array_mut().unwrap().push(invalid);

@@ -63,7 +63,7 @@ release's `SHA256SUMS` file.
    curl -X POST http://localhost:8767/api/v1/requests \
      -H "Authorization: Bearer <issuer-token>" \
      -H "Content-Type: application/json" \
-     -d '{"channel_id":"default","title":"Deploy to prod?","summary":"v1.0.0 is ready","options":[{"id":"approve","label":"Ship it","kind":"approve"},{"id":"reject","label":"Hold","kind":"reject"}]}'
+     -d '{"channel_id":"default","title":"Deploy to prod?","summary":"v1.0.0 is ready","options":[{"id":"approve","label":"Approve","kind":"approve"},{"id":"reject","label":"Reject","kind":"reject"}]}'
    ```
 
    The request reaches enrolled devices of subscribed users. Current clients

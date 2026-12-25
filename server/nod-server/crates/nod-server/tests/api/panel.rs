@@ -204,7 +204,7 @@ async fn cards_show_titles_answers_and_delivery_but_never_the_body() {
         let card = json!({
             "title": format!("Card {index}"),
             "body_markdown": "private body",
-            "options": [{"id":"approve","label":"Ship it","kind":"approve"}],
+            "options": [{"id":"approve","label":"Approve now","kind":"approve"}],
         });
         let (_, created) = send(&app, &token, card).await;
         ids.push(created["request_id"].as_str().unwrap().to_string());
@@ -219,7 +219,7 @@ async fn cards_show_titles_answers_and_delivery_but_never_the_body() {
     let answered = &first["cards"][0];
     assert_eq!(
         answered["answer"],
-        json!({"kind":"approve","label":"Ship it","user_id":"owner","device":"Phone","signed":true})
+        json!({"kind":"approve","label":"Approve now","user_id":"owner","device":"Phone","signed":true})
     );
     // This phone never registered for alerts, and the card says so.
     assert_eq!(answered["alerts"][0]["missed"], true);
