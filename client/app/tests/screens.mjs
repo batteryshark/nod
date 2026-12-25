@@ -30,6 +30,7 @@ async function main() {
     await api("POST", "/admin/channels", { id, name, emoji });
     tokens[id] = (await api("POST", "/admin/issuer-tokens", { name: sender, channel_id: id })).token;
   }
+  await api("PUT", "/admin/users/owner", { name: "Robin" });
   const browser = await chromium.launch();
   for (const [port, platform] of [[18952, "ios"], [18953, "macos"]]) {
     run([process.execPath, new URL("../dev/shell.mjs", import.meta.url).pathname, String(port), platform]);

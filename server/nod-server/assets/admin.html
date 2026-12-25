@@ -149,10 +149,14 @@ dialog legend { font-weight:550; padding:0; margin-bottom:4px; }
 .opt { display:flex; align-items:center; gap:9px; min-height:34px; padding:2px 8px; margin:0 -8px; border-radius:7px; }
 .opt:hover { background:var(--hover); }
 .opt input { width:16px; height:16px; margin:0; accent-color:var(--accent); }
-.newch { display:grid; grid-template-columns:52px 1fr; gap:8px; }
-.newch label:first-child input { text-align:center; padding:6px 4px; }
-.newch .soft { grid-column:1/-1; }
+.newch { display:grid; grid-template-columns:52px 1fr; gap:8px; align-items:end; }
+.emo { font-size:18px; padding:2px; min-height:36px; cursor:pointer; }
 fieldset .newch { padding:4px 0 0 25px; }
+.emoji { grid-column:1/-1; display:grid; gap:6px; }
+.emoji div { display:grid; grid-template-columns:repeat(auto-fill,minmax(36px,1fr)); height:188px; overflow-y:auto; align-content:start; border:1px solid var(--line); border-radius:8px; padding:4px; }
+.emoji div button { border:0; background:none; border-radius:7px; height:36px; padding:0; font-size:20px; }
+.emoji div button:hover { background:var(--hover); }
+.emoji div p { grid-column:1/-1; padding:6px; }
 .end { display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap; }
 .end .left { margin-right:auto; }
 .err { color:var(--bad); font-weight:400; }
@@ -174,6 +178,7 @@ fieldset .newch { padding:4px 0 0 25px; }
 .gate img { width:84px; margin:0 auto; }
 .gate .btn { min-height:40px; }
 .gate label { text-align:left; display:grid; gap:5px; }
+.people { max-width:560px; margin-top:8px; }
 .menu { display:none; font-size:14px; font-weight:400; }
 
 @media (max-width:1079px) {
@@ -237,6 +242,7 @@ const svg = (path, box = "0 0 20 18") => { const t = document.createElement("tem
 const GLYPH = {
   phone: () => svg('<rect x="6" y="1.5" width="8" height="15" rx="2"/><path d="M9 14h2"/>'),
   mac: () => svg('<rect x="3.5" y="3" width="13" height="9" rx="1.5"/><path d="M1.5 15h17"/>'),
+  person: () => svg('<circle cx="10" cy="5.500" r="3.200"/><path d="M3.500 16.500c.6-4 3-5.500 6.500-5.500s5.900 1.500 6.500 5.500"/>'),
   key: () => svg('<circle cx="6.5" cy="9" r="3.5"/><path d="M10 9h8M15 9v3.5"/>'),
   all: () => svg('<rect x="3" y="2.5" width="14" height="5" rx="1.5"/><rect x="3" y="10.5" width="14" height="5" rx="1.5"/>'),
   edit: () => svg('<path d="M3 17l1-4L14 3l3 3L7 16z"/>', "0 0 20 20"),
@@ -246,6 +252,9 @@ const isPhone = (d) => d.platform === "ios" || d.platform === "watchos";
 const channel = (id) => S.channels.find((c) => c.id === id);
 const sender = (id) => S.senders.find((s) => s.id === id);
 const device = (id) => S.devices.find((d) => d.id === id);
+const person = (id) => S.people.find((p) => p.id === id);
+const devicesOf = (id) => S.devices.filter((d) => d.user_id === id);
+const isOwner = (id) => S.owner?.id === id;
 const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
 const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(/\s?[AP]M/, (m) => m.toLowerCase());
 const dayKey = (t) => new Date(t).toDateString();
@@ -386,8 +395,9 @@ function rail(at) {
       S.senders.filter((s) => s.channel_id === c.id).map(senderItem),
     ]),
     loose.length > 0 && [h("div", { class: "sec" }, h("h2", {}, "Old tokens, not tied to a channel")), loose.map(senderItem)],
-    h("div", { class: "sec" }, h("h2", {}, "Devices"), link("Add device", addDevice, { key: "add-device" })),
-    S.devices.map((d) => item("device", d.id, isPhone(d) ? GLYPH.phone() : GLYPH.mac(), d.name, d.no_alerts && h("span", { class: "flag" }, "No alerts"))),
+    h("div", { class: "sec" }, h("h2", {}, "People"), h("span", {}, link("Add person", addPerson, { key: "add-person" }), link("Add device", () => addDevice(), { key: "add-device" }))),
+    S.people.map((p) => [item("person", p.id, GLYPH.person(), p.name),
+      devicesOf(p.id).map((d) => item("device", d.id, isPhone(d) ? GLYPH.phone() : GLYPH.mac(), d.name, d.no_alerts && h("span", { class: "flag" }, "No alerts"), "sub"))]),
     item("keys", null, GLYPH.key(), "Signing keys"),
     h("div", { class: "foot" },
       item("removed", null, GLYPH.gone(), "Removed", h("span", { class: "when" }, S.removed.length)),
@@ -457,7 +467,7 @@ const listParts = (at) => [at.kind === "all" && ui.only === "all" && !ui.q && pr
 function emptyList(at) {
   if (ui.q) return h("div", { class: "none" }, h("p", {}, h("strong", {}, `Nothing matches “${ui.q}”.`)),
     h("p", {}, "Refused cards are listed here too, so if you expected one, its sender never reached Nod. The sidebar shows when each one last did."));
-  if (ui.only === "waiting") return h("div", { class: "none" }, "Nothing is waiting for you.");
+  if (ui.only === "waiting") return h("div", { class: "none" }, "Nothing is waiting.");
   if (ui.only === "missed") return h("div", { class: "none" }, "Every card arrived.");
   return h("div", { class: "none" }, h("p", {}, h("strong", {}, "No cards yet.")), at.kind === "channel" && !S.senders.some((s) => s.channel_id === at.id) && h("p", {}, "Nothing sends to this channel. ", link("Add sender", addSender)));
 }
@@ -484,15 +494,26 @@ function page(at) {
   }
   if (at.kind === "channel") {
     const c = channel(at.id); if (!c) return gone("No such channel");
-    const to = S.devices.filter((d) => c.members.includes(d.user_id)).map((d) => d.name).join(", ");
+    const names = (ds) => ds.map((d) => d.name).join(", "), to = S.people.length < 2 ? names(S.devices.filter((d) => c.members.includes(d.user_id)))
+      : c.members.map((id) => `${person(id).name} (${names(devicesOf(id)) || "no devices yet"})`).join(", ");
     return cards(head([h("span", { "aria-hidden": "true" }, c.emoji), c.name], [btn("Send test card", () => testCard(c), "", { key: "test" }), btn("Edit", () => editChannel(c)), c.id !== "default" && btn("Delete", () => deleteChannel(c), "bad")], [
-      h("span", {}, "ID ", h("b", { class: "mono" }, c.id)), fact("Goes to", to || (c.members.length ? "no devices yet" : "nobody"), !to)]));
+      h("span", {}, "ID ", h("b", { class: "mono" }, c.id)), fact("Goes to", to || (c.members.length ? "no devices yet" : "nobody"), !to), c.off.length > 0 && fact("Turned off by", c.off.map((id) => person(id).name).join(", "))]));
+  }
+  if (at.kind === "person") {
+    const p = person(at.id); if (!p) return gone("No such person");
+    const yours = isOwner(p.id), has = devicesOf(p.id).map((d) => d.name).join(", ");
+    return h("main", {}, h("div", { class: "top" }, head(p.name, [btn("Add device", () => addDevice(p)), btn("Rename", () => renamePerson(p)), !yours && btn("Remove", () => removePerson(p), "bad")], [
+      yours && h("span", {}, "Owner of this server"), fact("Devices", has || "none yet"), fact("Added", shortDay(p.added_at))])),
+      h("div", { class: "body" }, h("div", { class: "people" }, h("h2", {}, "Channels"),
+        h("p", { class: "soft" }, yours ? "You get every new card in the channels ticked here." : `${p.name} gets every new card in the channels ticked here, and can approve or reject it. The rest stay hidden from them.`),
+        S.channels.map((c) => { const off = c.off.includes(p.id), into = off || c.members.includes(p.id);
+          return h("label", { class: "opt" }, h("input", { type: "checkbox", key: "in-" + c.id, checked: into, onchange: (e) => act(() => join(p.id, { [c.id]: e.target.checked })) }), `${c.emoji} ${c.name}`, off && h("span", { class: "soft" }, "turned off in the app")); }))));
   }
   if (at.kind === "device") {
     const d = device(at.id); if (!d) return gone("No such device");
     const alerts = !isPhone(d) ? fact("Cards", "show while Nod is open") : !S.push ? fact("Alerts", "off on this server") : !d.no_alerts ? fact("Alerts", "on")
       : fact(d.no_alerts.since ? "No alerts since" : "Alerts", (d.no_alerts.since ? inText(d.no_alerts.since) + ". " : "off. ") + alertTrouble(d.no_alerts.error).fix, true);
-    return cards(head(d.name, [btn("Remove", () => removeDevice(d), "bad")], [alerts, fact("Last online", ago(d.last_seen_at)), h("span", {}, "Key ", h("b", { class: "mono" }, print(d))), fact("Added", shortDay(d.added_at))]));
+    return cards(head(d.name, [btn("Remove", () => removeDevice(d), "bad")], [alerts, S.people.length > 1 && fact("Belongs to", d.user_name), fact("Last online", ago(d.last_seen_at)), h("span", {}, "Key ", h("b", { class: "mono" }, print(d))), fact("Added", shortDay(d.added_at))]));
   }
   if (at.kind === "keys") return h("main", {}, h("div", { class: "top" }, head("Signing keys", [btn("Copy keys.json", () => copyKeys(), "main", { key: "copykeys" })])),
     h("div", { class: "body" }, h("p", { class: "soft" }, "Programs that check signatures accept only the keys in their own copy of this file. Replace it after adding a device."),
@@ -514,7 +535,7 @@ async function copyKeys() {
 }
 
 /* ---------- one card: what happened to it ---------- */
-const WHY_SKIPPED = { "not signed up for alerts": "It isn't signed up for alerts.", "already answered": "You had already answered it.", "deadline passed": "Its deadline had passed.", "channel muted on this device": "The channel is muted on this device.", "alerts snoozed on this device": "Alerts were snoozed on this device.", "alerts are off on this server": "This server has no push key.", "device removed": "The device was removed.", "no longer in this channel": "Its owner had left the channel." };
+const WHY_SKIPPED = { "not signed up for alerts": "It isn't signed up for alerts.", "already answered": "It was already answered.", "deadline passed": "Its deadline had passed.", "channel muted on this device": "The channel is muted on this device.", "alerts snoozed on this device": "Alerts were snoozed on this device.", "alerts are off on this server": "This server has no push key.", "device removed": "The device was removed.", "no longer in this channel": "Its owner had left the channel." };
 function cardPane(c) {
   const step = (cls, title, time, ...more) => h("li", { class: cls }, h("div", { class: "h" }, h("b", {}, title), h("span", {}, time)), more);
   const say = (text, cls) => h("p", { class: cls }, text), bad = missed(c), ch = channel(c.channel_id), steps = [step("", `${c.sender} sent it`, clock(c.at))];
@@ -533,8 +554,8 @@ function cardPane(c) {
       else steps.push(step("wait", a.device, clock(a.at), say("Sending the alert.")));
     }
     if (c.people !== 0) for (const d of S.devices) if (!isPhone(d) && d.added_at <= c.at && ch?.members.includes(d.user_id)) steps.push(step("skip", d.name, "", say("Shows it while Nod is open.")));
-    verdict ??= bad.length ? `${bad[0].device} never got the alert.` : { pending: "It's waiting for you.", expired: "The deadline passed before you answered.", cancelled: `${c.sender} withdrew it.` }[c.status] || "You answered it.";
-    steps.push(c.status === "pending" ? step("wait", "Waiting for your answer", since(c.at), c.expires_at && say(`Until ${dayKey(c.expires_at) === dayKey(Date.now()) ? "" : shortDay(c.expires_at) + ", "}${clock(c.expires_at)}.`))
+    verdict ??= bad.length ? `${bad[0].device} never got the alert.` : { pending: "It's waiting for an answer.", expired: "The deadline passed before anyone answered.", cancelled: `${c.sender} withdrew it.` }[c.status] || (isOwner(c.answer?.user_id) ? "You answered it." : `${person(c.answer?.user_id)?.name || "Someone"} answered it.`);
+    steps.push(c.status === "pending" ? step("wait", "Waiting for an answer", since(c.at), c.expires_at && say(`Until ${dayKey(c.expires_at) === dayKey(Date.now()) ? "" : shortDay(c.expires_at) + ", "}${clock(c.expires_at)}.`))
       : step(["expired", "cancelled"].includes(c.status) ? "skip" : "", ending(c).text, clock(c.ended_at), c.answer?.device && say(`On ${c.answer.device}${c.answer.signed ? ", signature checked" : ""}.`)));
   }
   const errors = [c.error, ...c.alerts.filter((a) => a.error).map((a) => `${a.device}: ${a.error}${a.attempts ? ` (${plural(a.attempts, "attempt")})` : ""}`)].filter(Boolean);
@@ -585,8 +606,59 @@ function removeDevice(d) {
     await api("DELETE", "/devices/" + encodeURIComponent(d.id)); go("all"); toast(`Removed ${d.name}. Replace keys.json wherever it's pinned.`);
   });
 }
-const sendTest = (c) => api("POST", "/test-requests", { channel_id: c.id, title: "Test card", summary: "Sent from the admin page" });
-function testCard(c) { act(async () => { const { request_id } = await sendTest(c); ui.only = "all"; ui.q = ""; openCard(request_id); }); }
+const sendTest = (c, more) => api("POST", "/test-requests", { channel_id: c.id, title: "Test card", summary: "Sent from the admin page", ...more });
+function testCard(c) {
+  let asks = false;
+  const kind = (on, name, what) => h("label", { class: "opt" }, h("input", { type: "radio", name: "tk", checked: asks === on, onchange: () => { asks = on; } }), h("span", {}, name, " ", h("span", { class: "soft" }, what)));
+  dialog(`Send a test card to ${c.name}`, form(async () => {
+    const { request_id } = await sendTest(c, asks && { title: "Test approval", options: [{ id: "approve", label: "Approve", kind: "approve" }, { id: "reject", label: "Reject", kind: "reject" }] });
+    ui.only = "all"; ui.q = ""; shut(); openCard(request_id);
+  }, h("fieldset", {}, kind(false, "Alert", "checks that it arrives"), kind(true, "Approve or Reject", "checks Face ID or Touch ID too")), end("Send")));
+}
+
+/* ---------- people ---------- */
+/** Puts someone in channels or takes them out: { channel id: true or false }. */
+const join = (id, changes) => Object.keys(changes).length && api("PUT", `/users/${encodeURIComponent(id)}/subscriptions`, { updates: Object.entries(changes).map(([channel_id, subscribed]) => ({ channel_id, subscribed })) });
+function nameField(p) {
+  const input = h("input", { class: "field", value: p?.name || "", autofocus: true, autocomplete: "off", maxlength: 60 });
+  return { el: h("label", { class: "f" }, "Name", input), read() {
+    const called = input.value.trim(), refuse = (why) => { input.focus(); throw new Failure(why); };
+    if (!called) refuse("Give them a name.");
+    if (S.people.some((x) => x.id !== p?.id && x.name.toLowerCase() === called.toLowerCase())) refuse(`There is already someone called ${called}.`);
+    return called;
+  } };
+}
+/** Ticks for a set of things, starting from `chosen`. changes() says which moved. */
+function ticks(title, items, chosen) {
+  const now = new Set(chosen);
+  return { el: h("fieldset", {}, h("legend", {}, title), items.map(([id, text]) => h("label", { class: "opt" }, h("input", { type: "checkbox", checked: now.has(id), onchange: (e) => { e.target.checked ? now.add(id) : now.delete(id); } }), text))),
+    changes: (before) => Object.fromEntries(items.map(([id]) => [id, now.has(id)]).filter(([id, on]) => on !== before.includes(id))) };
+}
+function addPerson() {
+  const name = nameField(), into = ticks("Channels they're in", S.channels.map((c) => [c.id, `${c.emoji} ${c.name}`]), []);
+  let made; // so a retry reuses it
+  dialog("Add person", form(async () => {
+    const called = name.read();
+    // An id is never used twice, not even one whose person was removed.
+    for (let n = 1, base = slug(called) || "person"; !made; n++) {
+      const id = n > 1 ? `${base}-${n}` : base;
+      if (person(id)) continue;
+      try { made = (await api("POST", "/users", { id, name: called })).user.id; } catch (error) { if (error.code !== "conflict") throw error; }
+    }
+    await join(made, into.changes([])); await refresh(); go("person", made); shut(); toast(`Added ${called}. Add their device next.`);
+  }, h("p", {}, "They get every new card in the channels you tick, and can approve or reject it. They see no other channel."), name.el, into.el, end("Add person")));
+}
+function renamePerson(p) {
+  const name = nameField(p);
+  dialog(`Rename ${p.name}`, form(async () => { await api("PUT", "/users/" + encodeURIComponent(p.id), { name: name.read() }); shut(); toast("Saved"); }, name.el, end("Save")));
+}
+function removePerson(p) {
+  const has = devicesOf(p.id);
+  ask(`Remove ${p.name}?`, h("p", {}, has.length ? `Their ${plural(has.length, "device")} will stop getting cards and can't approve anything. To let them back in, add them again.` : "To let them back in, add them again."), "Remove person", async () => {
+    for (const d of has) await api("DELETE", "/devices/" + encodeURIComponent(d.id));
+    await api("DELETE", "/users/" + encodeURIComponent(p.id)); go("all"); toast(`Removed ${p.name}.` + (has.length ? " Replace keys.json wherever it's pinned." : ""));
+  });
+}
 
 /* ---------- dialogs ---------- */
 function dialog(title, body, onclose) {
@@ -614,13 +686,35 @@ function ask(title, body, yes, work) {
 }
 const slug = (s) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60);
 
+let emojis; // [emoji, its name, more words], fetched when a picker first opens
+/** A button showing the emoji, and the searchable list it opens. */
+function emojiField(value) {
+  const grid = h("div", { role: "group", "aria-label": "Emoji" }), find = h("input", { class: "field", type: "search", placeholder: "Search emoji", "aria-label": "Search emoji", autocomplete: "off", oninput: () => list(),
+    onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); grid.querySelector("button")?.click(); } if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } } });
+  const panel = h("div", { class: "emoji", hidden: true }, find, grid);
+  const button = h("button", { type: "button", class: "field emo", onclick: () => { if (!panel.hidden) return close(); panel.hidden = false; name(); find.value = ""; list(); find.focus(); } }, value);
+  const name = () => { button.replaceChildren(value); button.setAttribute("aria-label", `Emoji ${value}, change`); button.setAttribute("aria-expanded", String(!panel.hidden)); };
+  const close = () => { panel.hidden = true; name(); button.focus(); };
+  const pick = (e, label) => h("button", { type: "button", title: label, "aria-label": label, onclick: () => { value = e; close(); } }, e);
+  async function list() {
+    try { emojis ??= (await (await fetch(BASE + "/admin/emoji.txt")).text()).trim().split("\n").map((line) => line.split("\t")); } catch { grid.replaceChildren(h("p", { class: "soft" }, "The list didn't load. Paste an emoji above.")); }
+    const typed = find.value.trim(), words = typed.toLowerCase().split(/\s+/);
+    // Anything that isn't words is taken as the emoji itself, such as one with a skin tone.
+    if (typed && !/[a-z0-9]/i.test(typed)) return grid.replaceChildren(pick(typed, typed));
+    if (!emojis) return;
+    const rank = ([, label]) => label === words[0] ? 0 : label.startsWith(words[0]) ? 1 : words.every((w) => label.includes(w)) ? 2 : 3;
+    const hits = typed ? emojis.filter(([, label, more = ""]) => words.every((w) => ` ${label} ${more}`.toLowerCase().includes(" " + w))).sort((a, b) => rank(a) - rank(b)) : emojis;
+    grid.replaceChildren(...(hits.length ? hits.map(([e, label]) => pick(e, label)) : [h("p", { class: "soft" }, "No emoji matches.")])); grid.scrollTop = 0;
+  }
+  name();
+  return { button, panel, value: () => value };
+}
 /** The emoji and name of a new channel, or of `c`. save() stores them and returns the channel's id. */
 function channelFields(c) {
-  const emoji = h("input", { class: "field", value: c?.emoji || "🔔", maxlength: 12, autocomplete: "off", onfocus: (e) => e.target.select() });
+  const emoji = emojiField(c?.emoji || "🔔");
   const name = h("input", { class: "field", value: c?.name || "", maxlength: 60, autocomplete: "off", autofocus: true });
   const refuse = (why) => { name.focus(); throw new Failure(why); };
-  return { name, el: h("div", { class: "newch" }, h("label", { class: "f" }, "Emoji", emoji), h("label", { class: "f" }, "Channel name", name),
-    /Macintosh/.test(navigator.userAgent) && h("p", { class: "soft" }, "Control-Command-Space shows every emoji.")),
+  return { name, el: h("div", { class: "newch" }, emoji.button, h("label", { class: "f" }, "Channel name", name), emoji.panel),
   async save() {
     const called = name.value.trim();
     if (!called) refuse("Name the channel.");
@@ -628,14 +722,20 @@ function channelFields(c) {
     let id = c?.id || slug(called) || "channel";
     // A renamed channel keeps its id, so a new one may find its own taken. Saving under it would overwrite that channel.
     if (!c) for (let n = 2, base = id; channel(id); n++) id = `${base}-${n}`;
-    await api("POST", "/channels", { id, name: called, emoji: emoji.value.trim() || "🔔" });
+    await api("POST", "/channels", { id, name: called, emoji: emoji.value() });
     await refresh();
     return id;
   } };
 }
 function editChannel(c) {
-  const fields = channelFields(c);
-  dialog(c ? "Edit channel" : "Add channel", form(async () => { const id = await fields.save(); if (!c) go("channel", id); shut(); toast(c ? "Saved" : `Added ${channel(id).name}`); }, fields.el, end(c ? "Save" : "Add channel")));
+  const fresh = !c;
+  const fields = channelFields(c), before = c ? [...c.members, ...c.off] : S.owner ? [S.owner.id] : [];
+  const who = S.people.length > 1 && ticks("Who gets its cards", S.people.map((p) => [p.id, p.name + (c?.off.includes(p.id) ? ", turned off in the app" : "")]), before);
+  dialog(c ? "Edit channel" : "Add channel", form(async () => {
+    const id = await fields.save(); c ??= channel(id); // so a retry edits what this made
+    if (who) for (const [user, on] of Object.entries(who.changes(before))) await join(user, { [id]: on });
+    await refresh(); go("channel", id); shut(); toast(fresh ? `Added ${channel(id).name}` : "Saved");
+  }, fields.el, who && who.el, end(c ? "Save" : "Add channel")));
 }
 /** Which channel a sender sends to: one of these, or a new one that id() creates. `chosen` is the id to start on,
     undefined for none; null stands for the new one. */
@@ -683,33 +783,38 @@ function showToken(made, title) {
 }
 
 /* ---------- devices ---------- */
-async function addDevice() {
+function addDevice(who = S.people.length > 1 ? null : S.owner) {
+  if (who) return pairDevice(who);
+  who = S.people.find((p) => p.id === (where().kind === "device" ? device(where().id)?.user_id : where().id)) || S.owner || S.people[0];
+  dialog("Whose device is it?", form(async () => { shut(); pairDevice(who); }, h("fieldset", {}, S.people.map((p) => h("label", { class: "opt" }, h("input", { type: "radio", name: "whose", checked: p.id === who.id, onchange: () => { who = p; } }), p.name))), end("Continue")));
+}
+async function pairDevice(who) {
+  const yours = isOwner(who.id);
   await act(async () => {
-    if (!S.owner) throw new Failure("This server has no user to add a device for.");
-    const confirm = await prove("add_device", "Add a device"); if (!confirm) return;
+    const confirm = await prove("add_device", yours ? "Add a device" : `Add a device for ${who.name}`); if (!confirm) return;
     const known = new Set(S.devices.map((d) => d.id));
-    const made = await api("POST", `/users/${encodeURIComponent(S.owner.id)}/enrollment-codes`, { server_url: cardAddress(), confirm });
+    const made = await api("POST", `/users/${encodeURIComponent(who.id)}/enrollment-codes`, { server_url: cardAddress(), confirm, ...(!yours && { expires_in_seconds: 3600 }) }); // someone else needs time to get the link
     const art = svg('<path fill="#000" stroke="none" shape-rendering="crispEdges"/>', `0 0 ${Number(made.qr.size)} ${Number(made.qr.size)}`);
     art.firstChild.setAttribute("d", made.qr.path); art.setAttribute("role", "img"); art.removeAttribute("aria-hidden"); art.setAttribute("aria-label", "Pairing code");
     const live = h("div", { class: "live", role: "status" });
     const show = () => {
       const left = Math.ceil((new Date(made.expires_at) - Date.now()) / MIN);
       if (left > 0) live.replaceChildren(h("span", { class: "pulse" }), `Waiting for the device, ${left} min left`);
-      else { live.replaceChildren("This code has expired. ", link("Get a new one", addDevice)); watching = null; }
+      else { live.replaceChildren("This code has expired. ", link("Get a new one", () => pairDevice(who))); watching = null; }
     };
-    dialog("Add device", h("div", { class: "col" },
-      h("div", { class: "pair" }, h("div", { class: "qr" }, art), h("div", {}, h("p", {}, "Scan this with the phone's camera."), h("p", { class: "soft", style: "margin-top:10px" }, "Or type this code into Nod"), h("p", { class: "code mono" }, made.code.replace(/(.{4})(?=.)/, "$1 ")), h("p", { class: "soft" }, "at " + cardAddress().replace(/^https:\/\//, "")))),
+    dialog(yours ? "Add device" : `Add a device for ${who.name}`, h("div", { class: "col" },
+      h("div", { class: "pair" }, h("div", { class: "qr" }, art), h("div", {}, h("p", {}, yours ? "Scan this with the phone's camera." : `Scan this with ${who.name}'s phone, or send them the link.`), h("p", { class: "soft", style: "margin-top:10px" }, "Or type this code into Nod"), h("p", { class: "code mono" }, made.code.replace(/(.{4})(?=.)/, "$1 ")), h("p", { class: "soft" }, "at " + cardAddress().replace(/^https:\/\//, "")))),
       live,
-      h("div", { class: "end" }, h("span", { class: "left" }, link("Copy link", () => copy(made.link, "Copied the link"))), h("a", { class: "btn", href: made.link }, "Set up this Mac"), btn("Cancel", shut))));
+      h("div", { class: "end" }, h("span", { class: "left" }, link("Copy link", () => copy(made.link, "Copied the link"))), yours && h("a", { class: "btn", href: made.link }, "Set up this Mac"), btn("Cancel", shut))));
     show();
-    watch(() => { const d = S.devices.find((x) => !known.has(x.id)); if (d) joined(d); else show(); });
+    watch(() => { const d = S.devices.find((x) => !known.has(x.id) && x.user_id === who.id); if (d) joined(d); else show(); });
   });
 }
 function joined(d) {
-  const old = S.devices.find((x) => x.id !== d.id && x.name === d.name && x.platform === d.platform);
+  const old = S.devices.find((x) => x.id !== d.id && x.user_id === d.user_id && x.name === d.name && x.platform === d.platform);
   let sent;
   const row = (text, button) => h("li", {}, h("span", {}, text), button), said = (el, text) => el.replaceChildren(h("span", { class: "live" }, h("span", { class: "tick" }), text));
-  const keys = h("li", {}), test = isPhone(d) && S.push && row("Check that alerts reach it", btn("Send test card", () => act(async () => { sent = (await sendTest(S.channels.find((c) => c.members.includes(d.user_id)) || S.channels[0])).request_id; test.replaceChildren(h("span", { class: "live" }, h("span", { class: "pulse" }), "Sending")); watch(result); })));
+  const keys = h("li", {}), test = isPhone(d) && S.push && row("Check that alerts reach it", btn("Send test card", () => act(async () => { sent = (await sendTest(S.channels.find((c) => c.members.includes(d.user_id)) || S.channels[0], { recipients: [d.user_id] })).request_id; test.replaceChildren(h("span", { class: "live" }, h("span", { class: "pulse" }), "Sending")); watch(result); })));
   const result = async () => {
     const { cards } = await api("GET", "/cards?id=" + encodeURIComponent(sent)).catch(() => ({ cards: [] }));
     const a = cards[0]?.alerts.find((x) => x.device_id === d.id);
