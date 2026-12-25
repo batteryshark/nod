@@ -96,7 +96,7 @@ function load() {
       const [list, me, all] = await Promise.all(["requests?limit=60", "users/me", "channels"].map((path) => api("GET", "/api/v1/" + path)));
       const done = list.requests.filter((r) => r.status !== "pending"), end = done.at(-1)?.created_at || "";
       // A new card pushes the oldest off the first page, so keep it with the older ones.
-      if (older.of !== null) older.cards = [...older.cards, ...data.cards.filter((r) => r.status !== "pending" && r.created_at < end && !older.cards.some((o) => o.id === r.id))].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+      if (older.of !== null) older.cards = [...older.cards, ...data.cards.filter((r) => r.status !== "pending" && r.created_at <= end && !older.cards.some((o) => o.id === r.id))].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
       data = { cards: list.requests, next: list.next_cursor || null, channels: all.channels, device: me.current_device, at: Date.now() };
       online(true);
       nod.call("save", { text: JSON.stringify(data) });
@@ -109,11 +109,13 @@ function load() {
   return loading;
 }
 async function more() {
-  const of = only || "", { cards: had, next } = paged();
+  const of = only || "";
+  if (older.of !== of) older = { of, cards: [], next: data.next };
+  const { next } = older;
   try {
     const list = await api("GET", `/api/v1/requests?limit=60&before=${encodeURIComponent(next)}${of && `&channel_id=${encodeURIComponent(of)}`}`);
-    if (of !== (only || "")) return;
-    older = { of, cards: [...had, ...list.requests], next: list.next_cursor || null };
+    if (older.of !== of || older.next !== next) return; // on to another channel, or a second tap got here first
+    older = { of, cards: [...older.cards, ...list.requests], next: list.next_cursor || null };
   } catch (error) { say(error.message); }
   draw();
 }
@@ -327,7 +329,8 @@ function settingsPane() {
       line(h("span", {}, "Hide what cards say"), toggle("Hide what cards say", p.hide_content, (e) => set({ hide_content: e.target.checked }))),
       section("This device"),
       shell.login !== undefined && line(h("span", {}, "Open Nod when this Mac starts"), toggle("Open Nod when this Mac starts", shell.login, async (e) => {
-        try { shell.login = await nod.call("login", { on: e.target.checked }); } catch (error) { say(error.message); } draw(); })),
+        const was = shell.login; shell.login = e.target.checked;
+        try { shell.login = await nod.call("login", { on: shell.login }); } catch (error) { shell.login = was; say(error.message); } draw(); })),
       line(h("input", { class: "name", "aria-label": "Device name", value: data.device?.name || "", "data-key": "name", onchange: async (e) => {
         try { data.device = (await api("PUT", `/api/v1/users/me/devices/${data.device.id}`, { name: e.target.value.trim() })).device; say("Renamed."); } catch (error) { say(error.message); } draw(); } })),
       line(h("span", {}, host()), act(armed === "leave" ? "Tap again to disconnect" : "Disconnect", () => { if (armed !== "leave") { armed = "leave"; return draw(); } leave(); })),

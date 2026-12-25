@@ -251,7 +251,9 @@ test("on a Mac: list beside the card, search, settings, disconnect", async () =>
   await soon(() => page.locator(".rail .channel", { hasText: "Default" }).count(), 0);
   await page.getByRole("combobox", { name: "Default" }).selectOption("on"); await page.locator(".rail .channel", { hasText: "Default" }).waitFor();
   const login = page.getByRole("switch", { name: "Open Nod when this Mac starts" });
-  assert.equal(await login.isChecked(), false); await login.click(); await soon(async () => (await test()).login, true); assert.equal(await login.isChecked(), true); await login.click(); await soon(async () => (await test()).login, false);
+  // macOS can be slow to say yes. The switch must not jump back meanwhile.
+  await page.route("**/shell/login", async (route) => { await new Promise((r) => setTimeout(r, 300)); await route.continue(); });
+  await soon(() => login.isChecked(), false); await login.click(); await page.evaluate(() => draw()); assert.equal(await login.isChecked(), true); await soon(async () => (await test()).login, true); await soon(() => login.isChecked(), true); await login.click(); await soon(async () => (await test()).login, false);
   await page.getByRole("button", { name: "Disconnect" }).click(); await page.getByRole("button", { name: "Tap again to disconnect" }).click();
   await page.getByRole("heading", { name: "Pair this device" }).waitFor();
   await soon(async () => (await api("GET", "/api/v1/admin/devices")).devices.some((d) => d.name === "Studio Mac" && !d.revoked_at), false);
@@ -264,7 +266,7 @@ test("older handled cards come a page at a time, and none slip away", async () =
   const { page, errors, shot } = await device(18935, "ios", { width: 390, height: 844 });
   const all = () => page.locator(".row.done", { hasText: "Reading" }).count(), more = page.getByRole("button", { name: "Show older" });
   await page.getByRole("button", { name: "Handled" }).click(); await soon(all, 60);
-  await more.scrollIntoViewIfNeeded(); await shot("phone-older"); await more.click(); await soon(all, 120);
+  await more.evaluate((el) => el.scrollIntoView()); await shot("phone-older"); await more.click(); await soon(all, 120);
   // New cards push old ones off the first page, but not off the screen.
   await put(131, issuer); await put(132, issuer); await soon(all, 122);
   await more.click(); await soon(all, 132); await soon(() => more.count(), 0);
