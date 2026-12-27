@@ -152,7 +152,7 @@ function online(yes) {
   if (yes) { clearTimeout(offlineTimer); offlineTimer = null; if (offline) { offline = false; draw(); } }
   else if (!offlineTimer && !offline) offlineTimer = setTimeout(() => { offline = true; offlineTimer = null; draw(); load(); }, 8000);
 }
-async function answer(card, option, text) {
+async function answer(card, option, text, keep = false) {
   if (busy.has(card.id)) return;
   busy.add(card.id); draw();
   try {
@@ -161,6 +161,7 @@ async function answer(card, option, text) {
     if (reply.status >= 400) { say(reply.body?.message ? sentence(reply.body.message) : `The server answered ${reply.status}.`); load(); return; }
     delete draft[card.id];
     replace(reply.body.request);
+    if (!keep && wide() && open === card.id) open = null;
     load();
   } catch (error) { say(error.message); }
   finally { busy.delete(card.id); armed = null; draw(); }
@@ -196,7 +197,7 @@ const facts = (c, named) => h("span", { class: "meta" }, named ? [emoji(c.channe
 function show(id) {
   open = id; page = "card"; armed = null; draw();
   const c = cards().find((x) => x.id === id);
-  if (!c) unread = id; else if (alerts(c)) answer(c, { id: "dismiss" });
+  if (!c) unread = id; else if (alerts(c)) answer(c, { id: "dismiss" }, null, true);
 }
 
 /* The channels, one to a line however many there are: the Mac's sidebar, and what a phone opens from the title. */
