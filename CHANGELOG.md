@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.3.1 - 2026-12-27
+
+Full notes: [docs/release-notes/v2.3.1.md](docs/release-notes/v2.3.1.md)
+
+- On Mac, answering or dismissing a card clears the detail pane until reopened from Handled.
+- Only the apps change.
+
 ## v2.3.0 - 2026-12-25
 
 Full notes: [docs/release-notes/v2.3.0.md](docs/release-notes/v2.3.0.md)
