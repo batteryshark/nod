@@ -254,6 +254,12 @@ test("on a Mac: list beside the card, search, settings, disconnect", async () =>
   await page.getByRole("button", { name: "Reject", exact: true }).click();
   const refused = await answered(grant.request_id);
   assert.equal(refused.decision.option_id, "reject"); assert.equal(refused.decision.signature.verified, true);
+  // On a Mac, answering clears the detail pane until the card is opened again from Handled.
+  await soon(() => page.locator(".pane.card article").count(), 0);
+  await page.getByRole("button", { name: "Handled" }).click();
+  await page.locator(".row.done", { hasText: "Merge release 2.4 into main" }).click();
+  await page.locator(".pane.card .said", { hasText: "Rejected" }).waitFor();
+  await page.getByRole("button", { name: "Handled" }).click();
   await page.getByRole("button", { name: /Which export/ }).first().click();
   await page.emulateMedia({ colorScheme: "dark" }); await page.waitForTimeout(100); await shot("mac-question-dark");
   await page.emulateMedia({ colorScheme: "light" });
