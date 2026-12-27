@@ -1,0 +1,3 @@
+#!/bin/bash
+# Xcode's copypng shrinks a picture while copying it. Apple's devices read ordinary ones just as well.
+cp "${@: -2}"

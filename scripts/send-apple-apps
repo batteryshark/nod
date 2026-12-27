@@ -1,0 +1,157 @@
+#!/usr/bin/env -S python3 -I
+"""Have what scripts/build-apple-apps built signed and sent to Apple. The keys are in the Tool Vault, another machine: it
+checks that the file is Nod, asks the owner on Nod, signs it and sends it. There is no other way, and no key here.
+
+  scripts/send-apple-apps iphone          to TestFlight
+  scripts/send-apple-apps mac             to Apple's notary; Nod-<version>.dmg is then ready for a release
+  scripts/send-apple-apps wait iphone|mac    go on waiting for one that was already sent
+  scripts/send-apple-apps state           what was sent last, and what Apple said
+
+~/.config/toolvault holds the vault's address, `broker`, and this machine's token for it, `apple.token`.
+"""
+import base64, hashlib, io, json, os, pathlib, plistlib, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.request, zipfile
+
+repo = pathlib.Path(__file__).resolve().parent.parent
+out = repo / "client/nod-apple/build/linux"
+tools = pathlib.Path(os.environ.get("APPLE_SDK", "/")) / "tools"
+names = {"iphone": "Nod for iPhone", "mac": "Nod for Mac"}
+
+
+def run(*command, **more):
+    done = subprocess.run([str(part) for part in command], capture_output=True, **more)
+    if done.returncode:
+        sys.exit(f"error: {pathlib.Path(command[0]).name} {command[1]} failed\n{(done.stdout + done.stderr).decode(errors='replace')}")
+    return done.stdout
+
+
+def tool(name, *arguments):
+    return run(tools / "bin" / name, *arguments, env={"PATH": os.environ["PATH"], "LD_LIBRARY_PATH": str(tools / "lib")})
+
+
+def info(app):
+    return plistlib.loads(next(p for p in (app / "Info.plist", app / "Contents/Info.plist") if p.exists()).read_bytes())
+
+
+# Packing
+
+
+def pack_iphone(app):
+    ipa = out / f"Nod-{info(app)['CFBundleShortVersionString']}.ipa"
+    ipa.unlink(missing_ok=True)
+    with zipfile.ZipFile(ipa, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(app.rglob("*")):
+            archive.write(path, pathlib.Path("Payload", app.name, path.relative_to(app)))  # keeps the permissions
+    return ipa
+
+
+def pack_mac(app):
+    dmg = out / f"Nod-{info(app)['CFBundleShortVersionString']}.dmg"
+    dmg.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory() as folder:
+        disk = pathlib.Path(folder, "disk")
+        shutil.copytree(app, pathlib.Path(folder, "files", app.name))
+        with open(disk, "wb") as file:
+            file.truncate(sum(p.stat().st_size + 8192 for p in app.rglob("*")) * 11 // 10 + (8 << 20))
+        tool("mkfs.hfsplus", "-v", "Nod", disk)
+        tool("hfsplus", disk, "addall", pathlib.Path(folder, "files"))
+        tool("hfsplus", disk, "symlink", "/Applications", "/Applications")
+        tool("dmg", "build", disk, dmg)
+    return dmg
+
+
+# The vault
+
+
+def call(path, arguments=None):
+    folder = pathlib.Path.home() / ".config/toolvault"
+    try:
+        address, token = ((folder / name).read_text().strip() for name in ("broker", "apple.token"))
+    except OSError as error:
+        sys.exit(f"error: this machine isn't set up to ask the vault: {error}")
+    request = urllib.request.Request(address + path, None if arguments is None else json.dumps({"arguments": arguments}).encode(),
+                                     {"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as answer:
+            return json.load(answer)
+    except urllib.error.HTTPError as error:
+        try:
+            return json.load(error)
+        except ValueError:
+            sys.exit(f"error: the vault answered {error.code}")
+    except OSError as error:
+        sys.exit(f"error: the vault did not answer: {error}")
+
+
+def ask(operation, **arguments):
+    answer = call("/v1/actions/apple." + operation, arguments)
+    if answer.get("status") == "pending_approval":
+        print("Asked on Nod; waiting for the answer", flush=True)
+    while answer.get("status") == "pending_approval":
+        time.sleep(5)
+        answer = call(f"/v1/requests/{answer['request_id']}")
+    if answer.get("note"):
+        print("Note:", answer["note"])
+    result = answer.get("result")
+    if answer.get("status") != "ok" or not isinstance(result, dict) or result.get("error"):
+        sys.exit("error: " + (result.get("detail") if isinstance(result, dict) and result.get("detail") else f"not done: {json.dumps(answer)}"))
+    return result
+
+
+def send(app):
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as file:
+        for path in sorted(p for p in app.rglob("*") if p.is_file()):
+            file.write(path, pathlib.Path(app.name, path.relative_to(app)))
+    staged = ask("stage", archive=base64.b64encode(archive.getvalue()).decode())
+    del staged["state"]
+    print("\n".join(f"{name}: {value}" for name, value in staged.items()), flush=True)
+    ask("send", **staged)
+
+
+def wait(kind):
+    said = None
+    for _ in range(240):
+        sent = ask("state")["sent"].get(names[kind]) or sys.exit(f"error: the vault never sent {names[kind]}")
+        if sent["detail"] != said:
+            said = sent["detail"]
+            print(f"{names[kind]} {sent['version']} ({sent['build']}): {said}", flush=True)
+        if sent["state"] == "accepted":
+            return sent["version"]
+        if sent["state"] not in ("working", "with_apple"):
+            sys.exit("error: it wasn't accepted")
+        time.sleep(15)
+    sys.exit(f"error: Apple is still checking after an hour; go on with scripts/send-apple-apps wait {kind}")
+
+
+def fetch(version):
+    got = ask("dmg", version=version)
+    data = base64.b64decode(got["dmg"])
+    if hashlib.sha256(data).hexdigest() != got["sha256"]:
+        sys.exit("error: the disk image arrived damaged")
+    dmg = out / f"Nod-{version}.dmg"
+    dmg.write_bytes(data)
+    # Apple's ticket for it is public. With it attached, a Mac accepts the disk image without asking Apple.
+    run(repo / "scripts/apple-tools/run", "--network", "sh", "-c", '"$APPLE_SDK/tools/bin/rcodesign" staple "$0"', dmg)
+    print(f"Ready for a release: {dmg}")
+
+
+def main():
+    *how, kind = sys.argv[1:] or [""]
+    if how == [] and kind == "state":
+        return print(json.dumps(ask("state"), indent=1))
+    if kind not in names or how not in ([], ["wait"], ["pack"]):
+        sys.exit(__doc__)
+    app = out / kind / "Nod.app"
+    if how != ["wait"] and not app.exists():
+        sys.exit(f"error: run scripts/build-apple-apps {kind} first")
+    if how == ["pack"]:
+        return print({"iphone": pack_iphone, "mac": pack_mac}[kind](app))
+    if not how:
+        send(app)
+    version = wait(kind)
+    if kind == "mac":
+        fetch(version)
+
+
+if __name__ == "__main__":
+    main()
